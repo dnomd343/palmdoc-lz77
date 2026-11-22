@@ -1,0 +1,9 @@
+set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
+set(PALMDOC_THIRD_PARTY "${CMAKE_CURRENT_LIST_DIR}")
+
+if(PALMDOC_ENABLE_TESTING)
+    set(BUILD_GMOCK OFF)
+    set(INSTALL_GTEST OFF)
+    set(gtest_force_shared_crt ON)
+    add_subdirectory("${PALMDOC_THIRD_PARTY}/googletest" EXCLUDE_FROM_ALL)
+endif()

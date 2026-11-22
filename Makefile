@@ -1,9 +1,11 @@
 PYTHON ?= python3
+CLANG_FORMAT ?= /opt/homebrew/bin/clang-format
+FORMAT_SOURCES := $(wildcard include/palmdoc/*.h tests/*.h tests/*.cc tests/support/*.h tests/support/*.cc benchmarks/*.cc)
 BENCH_BUILD ?= build/benchmark
 BENCH_CORPUS ?= benchmarks/datasets/blocks
 TEST_CMAKE_ARGS ?=
 
-.PHONY: test benchmark
+.PHONY: test benchmark format
 test:
 	cmake -S . -B build -DPALMDOC_ENABLE_TESTING=ON -DPALMDOC_ENABLE_BENCHMARK=OFF $(TEST_CMAKE_ARGS)
 	cmake --build build --parallel
@@ -16,3 +18,6 @@ benchmark: $(BENCH_CORPUS)
 
 benchmarks/datasets/blocks:
 	$(PYTHON) benchmarks/datasets/build.py
+
+format:
+	$(CLANG_FORMAT) -i $(FORMAT_SOURCES)

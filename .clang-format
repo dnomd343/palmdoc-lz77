@@ -1,0 +1,14 @@
+BasedOnStyle: Google
+IndentWidth: 4
+AccessModifierOffset: -4
+ColumnLimit: 120
+PointerAlignment: Right
+ReferenceAlignment: Right
+DerivePointerAlignment: false
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortLoopsOnASingleLine: false
+AllowShortFunctionsOnASingleLine: Empty
+SeparateDefinitionBlocks: Always
+BreakTemplateDeclarations: Yes
+SpacesBeforeTrailingComments: 1
+SpaceBeforeCpp11BracedList: true

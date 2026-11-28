@@ -27,7 +27,7 @@ urls.Source = "https://github.com/dnomd343/palmdoc-lz77.git"
 urls.Issues = "https://github.com/dnomd343/palmdoc-lz77/issues"
 
 [dependency-groups]
-dev = ["pytest", "ruff", "ty"]
+dev = ["pytest", "pyperf", "ruff", "ty"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

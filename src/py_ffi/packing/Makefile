@@ -1,17 +1,21 @@
-PY_SOURCES := src/palmdoc_lz77/ tests/
+PY_SOURCES := src/palmdoc_lz77/ tests/ ../benchmarks/
+BENCH_ARGS ?=
 
-.PHONY: check format test build
+.PHONY: check format test benchmark build
 
 check:
-	uv run --only-dev ruff check $(PY_SOURCES) pyproject.toml
-	uv run --only-dev ruff format --check $(PY_SOURCES)
+	uv run --only-dev ruff check --config pyproject.toml $(PY_SOURCES) pyproject.toml
+	uv run --only-dev ruff format --check --config pyproject.toml $(PY_SOURCES)
 	uv run --only-dev ty check $(PY_SOURCES)
 
 format:
-	uv run --only-dev ruff format $(PY_SOURCES)
+	uv run --only-dev ruff format --config pyproject.toml $(PY_SOURCES)
 
 test:
 	uv run pytest
+
+benchmark:
+	uv run python ../benchmarks/bench_blocks.py $(BENCH_ARGS)
 
 build:
 	uv build

@@ -14,3 +14,8 @@ if(PALMDOC_ENABLE_BENCHMARK)
     set(BENCHMARK_ENABLE_EXCEPTIONS OFF)
     add_subdirectory("${PALMDOC_THIRD_PARTY}/benchmark" EXCLUDE_FROM_ALL)
 endif()
+
+if(PALMDOC_PYTHON_FFI)
+    find_package(Python 3.12 REQUIRED COMPONENTS Interpreter Development.Module)
+    add_subdirectory("${PALMDOC_THIRD_PARTY}/nanobind" EXCLUDE_FROM_ALL)
+endif()

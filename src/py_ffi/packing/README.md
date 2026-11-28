@@ -1,0 +1,1 @@
+# PalmDOC LZ77

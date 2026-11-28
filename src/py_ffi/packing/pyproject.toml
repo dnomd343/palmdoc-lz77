@@ -1,0 +1,87 @@
+[build-system]
+requires = ["scikit-build-core>=1.0.0"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "palmdoc-lz77"
+version = "0.1.0"
+requires-python = ">=3.12"
+description = "PalmDOC LZ77 compression and decompression for Python"
+
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "Dnomd343", email = "dnomd343@gmail.com"}]
+
+classifiers = [
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: C++",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Topic :: System :: Archiving :: Compression",
+    "Typing :: Typed",
+]
+urls.Source = "https://github.com/dnomd343/palmdoc-lz77.git"
+urls.Issues = "https://github.com/dnomd343/palmdoc-lz77/issues"
+
+[dependency-groups]
+dev = ["ruff", "ty"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+extend-select = ["RUF200"]
+
+[tool.ruff.format]
+line-ending = "lf"
+quote-style = "single"
+nested-string-quote-style = "preferred"
+
+[tool.ty.analysis]
+allowed-unresolved-imports = ["palmdoc_lz77._version"]
+
+[tool.scikit-build]
+cmake.version = ">=3.20"
+cmake.build-type = "Release"
+wheel.packages = ["src/palmdoc_lz77"]
+
+[tool.scikit-build.sdist]
+cmake = true
+reproducible = true
+resolve-symlinks = "all"
+inclusion-mode = "explicit"
+include = [
+    "/pyproject.toml",
+    "/README.md",
+    "/LICENSE",
+    "/CMakeLists.txt",
+    "/include/**",
+    "/src/py_ffi/CMakeLists.txt",
+    "/src/py_ffi/**/*.cc",
+    "/src/palmdoc_lz77/**",
+    "/third_party/ThirdParty.cmake",
+    "/third_party/nanobind/**",
+]
+exclude = [
+    "**/__pycache__/**",
+    "**/.git",
+    "**/.git/**",
+    "**/.github/**",
+    "/third_party/nanobind/docs/**",
+    "/third_party/nanobind/tests/**",
+    "/third_party/nanobind/nanobind-backend/**",
+    "/third_party/nanobind/ext/robin_map/tests/**",
+]
+
+[tool.scikit-build.cmake.define]
+PALMDOC_PYTHON_FFI = "ON"
+PALMDOC_ENABLE_TESTING = "OFF"
+PALMDOC_ENABLE_BENCHMARK = "OFF"
+
+[[tool.scikit-build.generate]]
+path = "palmdoc_lz77/_version.py"
+location = "install"
+template = "__version__ = '$version'\n"

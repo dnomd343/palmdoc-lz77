@@ -27,7 +27,10 @@ urls.Source = "https://github.com/dnomd343/palmdoc-lz77.git"
 urls.Issues = "https://github.com/dnomd343/palmdoc-lz77/issues"
 
 [dependency-groups]
-dev = ["ruff", "ty"]
+dev = ["pytest", "ruff", "ty"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 120
@@ -62,6 +65,7 @@ include = [
     "/src/py_ffi/CMakeLists.txt",
     "/src/py_ffi/**/*.cc",
     "/src/palmdoc_lz77/**",
+    "/tests/**/*.py",
     "/third_party/ThirdParty.cmake",
     "/third_party/nanobind/**",
 ]

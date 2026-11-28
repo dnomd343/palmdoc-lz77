@@ -1,6 +1,6 @@
-PY_SOURCES := src/palmdoc_lz77/
+PY_SOURCES := src/palmdoc_lz77/ tests/
 
-.PHONY: check format build
+.PHONY: check format test build
 
 check:
 	uv run --only-dev ruff check $(PY_SOURCES) pyproject.toml
@@ -9,6 +9,9 @@ check:
 
 format:
 	uv run --only-dev ruff format $(PY_SOURCES)
+
+test:
+	uv run pytest
 
 build:
 	uv build

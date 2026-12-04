@@ -27,7 +27,12 @@ urls.Source = "https://github.com/dnomd343/palmdoc-lz77.git"
 urls.Issues = "https://github.com/dnomd343/palmdoc-lz77/issues"
 
 [dependency-groups]
-dev = ["pytest", "pyperf", "ruff", "ty"]
+dev = [
+    "pytest>=7.3.2",
+    "pyperf>=2.9",
+    "ruff>=0.15.9",
+    "ty>=1.0.0",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -36,7 +41,10 @@ testpaths = ["tests"]
 line-length = 120
 
 [tool.ruff.lint]
-extend-select = ["RUF200"]
+extend-select = [
+    "E", "F", "B", "UP", "SIM", "A", "PLE", "PYI",
+    "C4", "RET", "PERF", "DTZ", "EXE", "FBT", "RSE",
+]
 
 [tool.ruff.format]
 line-ending = "lf"

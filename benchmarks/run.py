@@ -125,7 +125,7 @@ def write_report(out, rows, aggregate):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--build-dir', type=Path, default=ROOT.parent / 'build/benchmark')
+    parser.add_argument('--build-dir', type=Path, default=ROOT.parent / 'build/cpp-benchmark')
     parser.add_argument('--corpus', type=Path, default=ROOT / 'datasets/blocks')
     args = parser.parse_args()
     executable_name = 'palmdoc_bench.exe' if os.name == 'nt' else 'palmdoc_bench'

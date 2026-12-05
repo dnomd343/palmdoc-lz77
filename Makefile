@@ -1,19 +1,26 @@
 PYTHON ?= python3
 CLANG_FORMAT ?= /opt/homebrew/bin/clang-format
-FORMAT_SOURCES := $(wildcard include/palmdoc/*.h tests/*.h tests/*.cc tests/support/*.h tests/support/*.cc benchmarks/*.cc)
-BENCH_BUILD ?= build/benchmark
+
+TEST_BUILD ?= build/cpp-test
+BENCH_BUILD ?= build/cpp-benchmark
 BENCH_CORPUS ?= benchmarks/datasets/blocks
-TEST_CMAKE_ARGS ?=
+
+FORMAT_SOURCES := $(wildcard \
+    include/palmdoc/*.h benchmarks/*.cc \
+    tests/*.h tests/*.cc tests/support/*.h tests/support/*.cc)
 
 .PHONY: test benchmark format
+
 test:
-	cmake -S . -B build -DPALMDOC_ENABLE_TESTING=ON -DPALMDOC_ENABLE_BENCHMARK=OFF $(TEST_CMAKE_ARGS)
-	cmake --build build --parallel
-	ctest --test-dir build --output-on-failure
+	cmake -S . -B "$(TEST_BUILD)" \
+		-DPALMDOC_ENABLE_TESTING=ON -DPALMDOC_ENABLE_BENCHMARK=OFF
+	cmake --build "$(TEST_BUILD)" --parallel
+	ctest --test-dir "$(TEST_BUILD)" --output-on-failure
 
 benchmark: $(BENCH_CORPUS)
-	@cmake -S . -DCMAKE_MESSAGE_LOG_LEVEL=WARNING -B "$(BENCH_BUILD)" -DCMAKE_BUILD_TYPE=Release -DPALMDOC_ENABLE_TESTING=OFF -DPALMDOC_ENABLE_BENCHMARK=ON
-	@cmake --build "$(BENCH_BUILD)" --config Release --parallel > /dev/null
+	cmake -S . -B "$(BENCH_BUILD)" \
+		-DCMAKE_BUILD_TYPE=Release -DPALMDOC_ENABLE_TESTING=OFF -DPALMDOC_ENABLE_BENCHMARK=ON
+	cmake --build "$(BENCH_BUILD)" --config Release --target palmdoc_bench --parallel
 	$(PYTHON) benchmarks/run.py --build-dir "$(BENCH_BUILD)" --corpus "$(BENCH_CORPUS)"
 
 benchmarks/datasets/blocks:

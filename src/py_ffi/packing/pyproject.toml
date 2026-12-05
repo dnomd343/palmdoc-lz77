@@ -55,7 +55,7 @@ nested-string-quote-style = "preferred"
 allowed-unresolved-imports = ["palmdoc_lz77._version"]
 
 [tool.scikit-build]
-cmake.version = ">=3.20"
+cmake.version = ">=3.18"
 cmake.build-type = "Release"
 wheel.packages = ["src/palmdoc_lz77"]
 

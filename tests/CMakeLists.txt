@@ -7,10 +7,17 @@ add_executable(palmdoc_test
     decompression_test.cc)
 
 set_target_properties(palmdoc_test PROPERTIES
+    CXX_EXTENSIONS OFF
     RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
-palmdoc_configure_target(palmdoc_test)
-target_link_libraries(palmdoc_test PRIVATE GTest::gtest_main)
+target_link_libraries(palmdoc_test PRIVATE palmdoc::lz77 GTest::gtest_main)
 target_compile_definitions(palmdoc_test PRIVATE GTEST_HAS_EXCEPTIONS=0)
+
+if(MSVC)
+    target_compile_options(palmdoc_test PRIVATE /W4 /EHs-c- /GR-)
+    target_compile_definitions(palmdoc_test PRIVATE _HAS_EXCEPTIONS=0)
+else()
+    target_compile_options(palmdoc_test PRIVATE -Wall -Wextra -Wpedantic -fno-exceptions -fno-rtti)
+endif()
 
 if(NOT MSVC)
     target_compile_options(palmdoc_test PRIVATE -g -fsanitize=address,undefined
@@ -19,4 +26,4 @@ if(NOT MSVC)
 endif()
 
 include(GoogleTest)
-gtest_discover_tests(palmdoc_test DISCOVERY_MODE PRE_TEST DISCOVERY_TIMEOUT 30)
+gtest_discover_tests(palmdoc_test DISCOVERY_TIMEOUT 3)

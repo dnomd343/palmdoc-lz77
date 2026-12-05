@@ -4,6 +4,7 @@ project(palmdoc_lz77 VERSION 0.1.0 LANGUAGES CXX)
 option(PALMDOC_ENABLE_TESTING "Build correctness tests" OFF)
 option(PALMDOC_ENABLE_BENCHMARK "Build performance benchmarks" OFF)
 
+option(PALMDOC_C_FFI "Build the C wrapper library" OFF)
 option(PALMDOC_PYTHON_FFI "Build the Python FFI" OFF)
 
 add_library(palmdoc_lz77 INTERFACE)
@@ -21,6 +22,10 @@ endif()
 
 if(PALMDOC_ENABLE_BENCHMARK)
     add_subdirectory(benchmarks)
+endif()
+
+if(PALMDOC_C_FFI)
+    add_subdirectory(src/c_ffi)
 endif()
 
 if(PALMDOC_PYTHON_FFI)

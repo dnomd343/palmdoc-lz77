@@ -7,7 +7,8 @@ BENCH_CORPUS ?= benchmarks/datasets/blocks
 
 FORMAT_SOURCES := $(wildcard \
     include/palmdoc/*.h benchmarks/*.cc \
-    tests/*.h tests/*.cc tests/support/*.h tests/support/*.cc)
+    tests/*.h tests/*.cc tests/support/*.h tests/support/*.cc \
+    src/c_ffi/include/*.h src/c_ffi/*.cc)
 
 .PHONY: test benchmark format
 

@@ -1,0 +1,3 @@
+BasedOnStyle: InheritParentConfig
+AlignConsecutiveMacros: Consecutive
+BreakAfterOpenBracketFunction: true

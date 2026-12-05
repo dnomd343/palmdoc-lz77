@@ -11,16 +11,15 @@ namespace {
 
 using palmdoc::Byte;
 using palmdoc::Input;
-using palmdoc::Status;
+using palmdoc::Error;
 using test_support::CheckDecode;
 using test_support::GuardedBuffer;
 
 void CheckInvalid(const Input encoded) {
     const auto capacity = 5 * encoded.size();
     GuardedBuffer storage(capacity);
-    const auto [status, size] = palmdoc::decompress(encoded, storage.Output());
-    ASSERT_EQ(status, Status::InvalidInput);
-    ASSERT_EQ(size, 0);
+    const auto size = palmdoc::decompress(encoded, storage.Output());
+    ASSERT_EQ(size, Error::InvalidInput);
     ASSERT_TRUE(storage.CheckGuards());
 }
 
@@ -39,8 +38,8 @@ void CheckReference(const unsigned distance, const unsigned length) {
 }
 
 TEST(Decompression, EmptyInput) {
-    const auto [status, size] = palmdoc::decompress({}, {});
-    ASSERT_EQ(status, Status::Ok);
+    const auto size = palmdoc::decompress({}, {});
+    ASSERT_FALSE(palmdoc::is_error(size));
     ASSERT_EQ(size, 0);
 }
 
@@ -93,9 +92,8 @@ TEST(Decompression, MixedTokenCapacity) {
     const auto output = storage.Output();
     for (std::size_t capacity = 0; capacity < required; ++capacity) {
         SCOPED_TRACE(capacity);
-        const auto [status, size] = palmdoc::decompress(encoded, output.first(capacity));
-        ASSERT_EQ(status, Status::OutputTooSmall);
-        ASSERT_EQ(size, 0);
+        const auto size = palmdoc::decompress(encoded, output.first(capacity));
+        ASSERT_EQ(size, Error::OutputTooSmall);
         ASSERT_TRUE(storage.CheckUnwritten());
     }
     ASSERT_NO_FATAL_FAILURE(CheckDecode(encoded, expected));
@@ -108,15 +106,15 @@ TEST(Decompression, CapacityBeforeValidation) {
     GuardedBuffer storage(capacity);
     const auto output = storage.Output();
     const auto too_small = palmdoc::decompress(encoded, output.first(capacity - 1));
-    EXPECT_EQ(too_small.status, Status::OutputTooSmall);
-    EXPECT_FALSE(static_cast<bool>(too_small));
-    EXPECT_EQ(too_small.size, 0);
+    EXPECT_EQ(too_small, Error::OutputTooSmall);
+    EXPECT_TRUE(palmdoc::is_error(too_small));
+
     ASSERT_TRUE(storage.CheckUnwritten());
 
     const auto invalid = palmdoc::decompress(encoded, output);
-    EXPECT_EQ(invalid.status, Status::InvalidInput);
-    EXPECT_FALSE(static_cast<bool>(invalid));
-    EXPECT_EQ(invalid.size, 0);
+    EXPECT_EQ(invalid, Error::InvalidInput);
+    EXPECT_TRUE(palmdoc::is_error(invalid));
+
     ASSERT_TRUE(storage.CheckGuards());
 }
 

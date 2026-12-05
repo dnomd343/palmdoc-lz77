@@ -59,7 +59,7 @@ void measure(benchmark::State &state, const palmdoc::Input input, const std::siz
 
     // Allocate reusable codec workspace before the timed loop.
     const auto warmup = invoke();
-    if (!warmup || warmup.size != expected_size) {
+    if (palmdoc::is_error(warmup) || warmup != expected_size) {
         state.SkipWithError("codec warmup failed");
         return;
     }
@@ -67,11 +67,11 @@ void measure(benchmark::State &state, const palmdoc::Input input, const std::siz
     benchmark::DoNotOptimize(output.data());
     for (auto _ : state) {
         auto result = invoke();
-        benchmark::DoNotOptimize(result.size);
+        benchmark::DoNotOptimize(result);
         benchmark::ClobberMemory();
     }
     state.SetBytesProcessed(state.iterations() * static_cast<std::int64_t>(raw_size));
-    state.counters["output_bytes"] = static_cast<double>(warmup.size);
+    state.counters["output_bytes"] = static_cast<double>(warmup);
 }
 
 bool prepare(Block &block) {
@@ -85,17 +85,17 @@ bool prepare(Block &block) {
         const auto level = kCompressionModes[index].second;
         const auto result = palmdoc::compress(first, block.raw, packed, level);
         const auto repeat = palmdoc::compress(second, block.raw, repeated, level);
-        if (!result || !repeat || result.size != repeat.size) return false;
+        if (palmdoc::is_error(result) || palmdoc::is_error(repeat) || result != repeat) return false;
 
-        const auto stream = palmdoc::Input{packed}.first(result.size);
-        if (!std::ranges::equal(stream, palmdoc::Input{repeated}.first(result.size))) return false;
+        const auto stream = palmdoc::Input{packed}.first(result);
+        if (!std::ranges::equal(stream, palmdoc::Input{repeated}.first(result))) return false;
 
-        restored.resize(output_capacity(result.size, true));
+        restored.resize(output_capacity(result, true));
         const auto decoded = palmdoc::decompress(stream, restored);
-        if (!decoded || decoded.size != block.raw.size()) return false;
+        if (palmdoc::is_error(decoded) || decoded != block.raw.size()) return false;
         if (!std::equal(block.raw.begin(), block.raw.end(), restored.begin())) return false;
 
-        block.compressed_sizes[index] = result.size;
+        block.compressed_sizes[index] = result;
         if (level == palmdoc::Level::Best) {
             block.packed.assign(stream.begin(), stream.end());
         }

@@ -10,7 +10,7 @@ namespace test_support {
 
 using palmdoc::Input;
 using palmdoc::Level;
-using palmdoc::Status;
+using palmdoc::Error;
 
 static_assert(noexcept(palmdoc::compress(std::declval<palmdoc::Compressor &>(), Input{}, palmdoc::Output{})));
 
@@ -23,8 +23,8 @@ void CompressionFixture::CheckCompress(const Input input, const Optimality optim
             const auto capacity = 2 * input.size();
             GuardedBuffer buffer(capacity);
             const auto output = buffer.Output();
-            const auto [status, size] = palmdoc::compress(ctx, input, output, level, index);
-            ASSERT_EQ(status, Status::Ok);
+            const auto size = palmdoc::compress(ctx, input, output, level, index);
+            ASSERT_FALSE(palmdoc::is_error(size));
             ASSERT_LE(size, output.size());
             const Input encoded = output.first(size);
             ASSERT_TRUE(buffer.CheckGuards());
@@ -45,8 +45,8 @@ void CompressionFixture::CheckEncoding(const Input input, const Input expected) 
                          << "index=" << static_cast<unsigned>(index) << ", level=" << static_cast<unsigned>(level));
             GuardedBuffer buffer(2 * input.size());
             const auto output = buffer.Output();
-            const auto [status, size] = ctx.compress(input, output, level, index);
-            ASSERT_EQ(status, Status::Ok);
+            const auto size = ctx.compress(input, output, level, index);
+            ASSERT_FALSE(palmdoc::is_error(size));
             ASSERT_LE(size, output.size());
             ASSERT_EQ(size, expected.size());
             ASSERT_TRUE(std::ranges::equal(output.first(size), expected));

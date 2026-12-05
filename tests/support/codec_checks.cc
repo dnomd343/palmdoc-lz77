@@ -12,7 +12,14 @@ namespace test_support {
 
 using palmdoc::Byte;
 using palmdoc::Input;
-using palmdoc::Status;
+using palmdoc::Error;
+
+static_assert(sizeof(palmdoc::Result) == 8);
+static_assert(!palmdoc::is_error(0));
+static_assert(!palmdoc::is_error(palmdoc::kErrorMin - 1));
+static_assert(palmdoc::is_error(palmdoc::kErrorMin));
+static_assert(palmdoc::is_error(palmdoc::Error::OutputTooSmall));
+static_assert(palmdoc::is_error(palmdoc::Error::InvalidInput));
 
 static_assert(noexcept(palmdoc::decompress(Input{}, palmdoc::Output{})));
 
@@ -76,8 +83,8 @@ void CheckDecode(const Input encoded, const Input expected, const std::size_t ex
     const auto capacity = 5 * encoded.size() + extra_capacity;
     GuardedBuffer storage(capacity);
     const auto output = storage.Output();
-    const auto [status, size] = palmdoc::decompress(encoded, output);
-    ASSERT_EQ(status, Status::Ok);
+    const auto size = palmdoc::decompress(encoded, output);
+    ASSERT_FALSE(palmdoc::is_error(size));
     ASSERT_LE(size, output.size());
     ASSERT_EQ(size, expected.size());
     ASSERT_TRUE(std::ranges::equal(expected, output.first(size))) << "decoded bytes differ";

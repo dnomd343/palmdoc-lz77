@@ -15,7 +15,7 @@ using palmdoc::Byte;
 using palmdoc::Index;
 using palmdoc::Input;
 using palmdoc::Level;
-using palmdoc::Status;
+using palmdoc::Error;
 using test_support::CheckDecode;
 using Compression = test_support::CompressionFixture;
 using test_support::GuardedBuffer;
@@ -34,22 +34,21 @@ TEST_F(Compression, DefaultOptions) {
     const auto explicit_result = ctx.compress(kMixedInput, expected, Level::Best, Index::Chain);
     const auto member_result = ctx.compress(kMixedInput, member);
     const auto wrapper_result = palmdoc::compress(ctx, kMixedInput, wrapper);
-    ASSERT_EQ(explicit_result.status, Status::Ok);
-    ASSERT_TRUE(static_cast<bool>(explicit_result));
-    ASSERT_TRUE(static_cast<bool>(member_result));
-    ASSERT_TRUE(static_cast<bool>(wrapper_result));
-    ASSERT_LE(explicit_result.size, expected.size());
-    ASSERT_LE(member_result.size, member.size());
-    ASSERT_LE(wrapper_result.size, wrapper.size());
-    ASSERT_EQ(member_result.size, explicit_result.size);
-    ASSERT_EQ(wrapper_result.size, explicit_result.size);
-    const auto output = std::span{expected}.first(explicit_result.size);
-    EXPECT_TRUE(std::ranges::equal(std::span{member}.first(member_result.size), output));
-    EXPECT_TRUE(std::ranges::equal(std::span{wrapper}.first(wrapper_result.size), output));
+    ASSERT_FALSE(palmdoc::is_error(explicit_result));
+    ASSERT_FALSE(palmdoc::is_error(member_result));
+    ASSERT_FALSE(palmdoc::is_error(wrapper_result));
+    ASSERT_LE(explicit_result, expected.size());
+    ASSERT_LE(member_result, member.size());
+    ASSERT_LE(wrapper_result, wrapper.size());
+    ASSERT_EQ(member_result, explicit_result);
+    ASSERT_EQ(wrapper_result, explicit_result);
+    const auto output = std::span{expected}.first(explicit_result);
+    EXPECT_TRUE(std::ranges::equal(std::span{member}.first(member_result), output));
+    EXPECT_TRUE(std::ranges::equal(std::span{wrapper}.first(wrapper_result), output));
 
     const auto too_small = palmdoc::compress(ctx, kMixedInput, {});
-    EXPECT_EQ(too_small.status, Status::OutputTooSmall);
-    EXPECT_FALSE(static_cast<bool>(too_small));
+    EXPECT_EQ(too_small, Error::OutputTooSmall);
+    EXPECT_TRUE(palmdoc::is_error(too_small));
 }
 
 TEST_F(Compression, InputSizeBoundaries) {
@@ -88,25 +87,25 @@ TEST_F(Compression, ContextReuseAcrossModes) {
             SCOPED_TRACE(testing::Message()
                          << "index=" << static_cast<unsigned>(index) << ", level=" << static_cast<unsigned>(level));
             palmdoc::Compressor fresh;
-            const auto [status, size] = fresh.compress(input, baseline, level, index);
-            ASSERT_EQ(status, Status::Ok);
+            const auto size = fresh.compress(input, baseline, level, index);
+            ASSERT_FALSE(palmdoc::is_error(size));
             ASSERT_LE(size, baseline.size());
             for (const auto history_index : kIndexes) {
                 for (const auto history_level : kLevels) {
                     SCOPED_TRACE(testing::Message() << "history index=" << static_cast<unsigned>(history_index)
                                                     << ", history level=" << static_cast<unsigned>(history_level));
-                    ASSERT_EQ(ctx.compress(large, output, history_level, history_index).status, Status::Ok);
+                    ASSERT_FALSE(palmdoc::is_error(ctx.compress(large, output, history_level, history_index)));
                     const auto empty = ctx.compress({}, {}, history_level, history_index);
-                    ASSERT_EQ(empty.status, Status::Ok);
-                    ASSERT_EQ(empty.size, 0u);
-                    ASSERT_EQ(ctx.compress(kMixedInput, output, history_level, history_index).status, Status::Ok);
+                    ASSERT_FALSE(palmdoc::is_error(empty));
+                    ASSERT_EQ(empty, 0u);
+                    ASSERT_FALSE(palmdoc::is_error(ctx.compress(kMixedInput, output, history_level, history_index)));
                     const auto actual = ctx.compress(input, output, level, index);
-                    ASSERT_EQ(actual.status, Status::Ok);
-                    ASSERT_LE(actual.size, output.size());
-                    ASSERT_EQ(actual.size, size);
+                    ASSERT_FALSE(palmdoc::is_error(actual));
+                    ASSERT_LE(actual, output.size());
+                    ASSERT_EQ(actual, size);
                     ASSERT_TRUE(
-                        std::ranges::equal(std::span{output}.first(actual.size), std::span{baseline}.first(size)));
-                    ASSERT_NO_FATAL_FAILURE(CheckDecode(std::span{output}.first(actual.size), input));
+                        std::ranges::equal(std::span{output}.first(actual), std::span{baseline}.first(size)));
+                    ASSERT_NO_FATAL_FAILURE(CheckDecode(std::span{output}.first(actual), input));
                 }
             }
         }
@@ -116,44 +115,59 @@ TEST_F(Compression, ContextReuseAcrossModes) {
 TEST_F(Compression, EmptyInput) {
     ASSERT_NO_FATAL_FAILURE(CheckCompress({}));
     const auto member = ctx.compress({}, {});
-    ASSERT_EQ(member.status, Status::Ok);
-    ASSERT_EQ(member.size, 0u);
+    ASSERT_FALSE(palmdoc::is_error(member));
+    ASSERT_EQ(member, 0u);
     const auto compressed = palmdoc::compress(ctx, {}, {});
-    ASSERT_EQ(compressed.status, Status::Ok);
-    ASSERT_EQ(compressed.size, 0);
+    ASSERT_FALSE(palmdoc::is_error(compressed));
+    ASSERT_EQ(compressed, 0);
 }
 
 TEST_F(Compression, OutputCapacity) {
-    constexpr std::array<Byte, 8> mixed {0, 128, 129, 130, 'a', 'a', 'a', 'a'};
-    for (const std::vector<Byte> large(4097, 128); const Input input : {Input{large}, Input{mixed}}) {
-        const auto required = 2 * input.size();
+    std::mt19937 rng(34326);
+    const std::vector<std::vector<Byte>> inputs {
+        {'a'}, {128}, {' ', 'a'}, {'a', 'a', 'a', 'a'},
+        {128, 129, 130, 128, 129, 130, 128, 129},
+        {0, 128, 129, 130, 'a', 'a', 'a', 'a'},
+        RandomBytes(rng, 65, 256), RandomBytes(rng, 4097, 256),
+        std::vector<Byte>(4097, 128),
+    };
+    for (const auto &input : inputs) {
         for (const auto index : kIndexes) {
             for (const auto level : kLevels) {
                 SCOPED_TRACE(testing::Message()
                              << "input bytes=" << input.size() << ", index=" << static_cast<unsigned>(index)
                              << ", level=" << static_cast<unsigned>(level));
-                GuardedBuffer storage(required);
-                const auto output = storage.Output();
-                const auto first_capacity = input.size() == large.size() ? required - 1 : 0;
-                for (std::size_t capacity = first_capacity; capacity < required; ++capacity) {
-                    SCOPED_TRACE(capacity);
-                    const auto result = ctx.compress(input, output.first(capacity), level, index);
-                    ASSERT_EQ(result.status, Status::OutputTooSmall);
-                    ASSERT_EQ(result.size, 0);
-                    ASSERT_TRUE(storage.CheckUnwritten());
-                }
-                const auto result = ctx.compress(input, output, level, index);
-                ASSERT_EQ(result.status, Status::Ok);
-                ASSERT_LE(result.size, required);
-                ASSERT_TRUE(storage.CheckGuards());
-                ASSERT_NO_FATAL_FAILURE(CheckDecode(output.first(result.size), input));
+                std::vector<Byte> baseline(2 * input.size());
+                const auto expected = ctx.compress(input, baseline, level, index);
+                ASSERT_FALSE(palmdoc::is_error(expected));
+                const auto encoded_size = static_cast<std::size_t>(expected);
+                baseline.resize(encoded_size);
 
-                GuardedBuffer extra(required + 1);
-                const auto larger = ctx.compress(input, extra.Output(), level, index);
-                ASSERT_EQ(larger.status, Status::Ok);
-                ASSERT_LE(larger.size, extra.Output().size());
-                ASSERT_TRUE(extra.CheckUnwritten(larger.size));
-                ASSERT_NO_FATAL_FAILURE(CheckDecode(extra.Output().first(larger.size), input));
+                std::vector<std::size_t> capacities;
+                if (input.size() <= 65) {
+                    for (std::size_t capacity = 0; capacity <= 2 * input.size(); ++capacity)
+                        capacities.push_back(capacity);
+                } else {
+                    capacities = {0, 1, encoded_size - 1, encoded_size, encoded_size + 1,
+                                  input.size(), 2 * input.size() - 1, 2 * input.size()};
+                    std::ranges::sort(capacities);
+                }
+                for (const auto capacity : capacities) {
+                    SCOPED_TRACE(capacity);
+                    GuardedBuffer storage(capacity);
+                    const auto result = ctx.compress(input, storage.Output(), level, index);
+                    ASSERT_TRUE(storage.CheckGuards());
+                    if (capacity < expected) {
+                        ASSERT_EQ(result, Error::OutputTooSmall);
+                    } else {
+                        // A successful call after a short-buffer failure also verifies reuse.
+                        ASSERT_FALSE(palmdoc::is_error(result));
+                        ASSERT_EQ(result, expected);
+                        ASSERT_TRUE(std::ranges::equal(storage.Output().first(result), baseline));
+                        ASSERT_TRUE(storage.CheckUnwritten(result));
+                        ASSERT_NO_FATAL_FAILURE(CheckDecode(storage.Output().first(result), input));
+                    }
+                }
             }
         }
     }

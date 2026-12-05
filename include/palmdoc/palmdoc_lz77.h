@@ -35,22 +35,19 @@ enum class Index {
     Grouped, ///< Grouped full-key hash table with a position chain for each key.
 };
 
-/// Outcome of compression or decompression.
-enum class Status {
-    Ok,             ///< The operation completed successfully.
-    OutputTooSmall, ///< Output capacity does not meet the operation's required bound.
-    InvalidInput,   ///< The decoder encountered malformed PalmDOC data.
+/// Successful byte count, or an error in the highest 256 values. Zero is success.
+/// Output buffers must have capacity below kErrorMin. Check is_error() before using a count.
+using Result = std::uint64_t;
+inline constexpr Result kErrorMin = UINT64_MAX - 255;
+
+enum Error : Result {
+    OutputTooSmall = UINT64_MAX,
+    InvalidInput = UINT64_MAX - 1,
 };
 
-/// Operation status and the number of output bytes produced on success.
-struct Result {
-    Status status = Status::Ok;
-    std::size_t size = 0;
-
-    [[nodiscard]] constexpr explicit operator bool() const noexcept {
-        return status == Status::Ok;
-    }
-};
+[[nodiscard]] constexpr bool is_error(const Result result) noexcept {
+    return result >= kErrorMin;
+}
 
 namespace impl {
 
@@ -378,18 +375,22 @@ class Compressor {
     }
 
     template <Index I>
-    std::size_t fast(const Input data, const Output output) noexcept {
+    Result fast(const Input data, const Output output) noexcept {
         Byte *out = output.data();
+        const Byte *const end = out + output.size();
         std::size_t i = 0;
         while (i < data.size()) {
             const auto start = i;
             if (const auto match = find_insert<I>(data, i, kFastSearchBudget); match.length >= kMinMatchLength) {
+                if (end - out < 2) return Error::OutputTooSmall;
                 reference(out, match.length, match.distance);
                 i += match.length;
             } else if (space_pair(data, i)) {
+                if (out == end) return Error::OutputTooSmall;
                 *out++ = data[i + 1] ^ 128;
                 i += 2;
             } else if (literal(data[i])) {
+                if (out == end) return Error::OutputTooSmall;
                 *out++ = data[i++];
             } else {
                 i = start + raw_length<true>(data.subspan(start));
@@ -404,28 +405,35 @@ class Compressor {
                 // Replacing a 3-byte suffix with a 2-byte reference saves one byte
                 // without changing where the raw run ends.
                 const auto prefix = i - start - (tail.length ? kMinMatchLength : 0);
+                const auto needed = prefix + 1 + (tail.length ? 2 : 0);
+                if (static_cast<std::size_t>(end - out) < needed)
+                    return Error::OutputTooSmall;
                 raw(out, data.subspan(start, prefix));
                 if (tail.length) reference(out, kMinMatchLength, tail.distance);
                 continue;
             }
             if (i > start + 1) insert_range<I>(data, std::max(start + 1, i - 2), i);
         }
-        return static_cast<std::size_t>(out - output.data());
+        return static_cast<Result>(out - output.data());
     }
 
     template <Index I>
-    std::size_t balanced(const Input data, const Output output) noexcept {
+    Result balanced(const Input data, const Output output) noexcept {
         Byte *out = output.data();
+        const Byte *const end = out + output.size();
         std::size_t i = 0;
         while (i < data.size()) {
             const auto start = i;
             if (const auto match = find_insert<I, true>(data, i, kSearchBudget); match.length >= kMinMatchLength) {
+                if (end - out < 2) return Error::OutputTooSmall;
                 reference(out, match.length, match.distance);
                 i += match.length;
             } else if (space_pair(data, i)) {
+                if (out == end) return Error::OutputTooSmall;
                 *out++ = data[i + 1] ^ 128;
                 i += 2;
             } else if (literal(data[i])) {
+                if (out == end) return Error::OutputTooSmall;
                 *out++ = data[i++];
             } else {
                 i = start + raw_length(data.subspan(start));
@@ -450,6 +458,8 @@ class Compressor {
                         insert<I>(data, pos);
                     }
                 }
+                if (static_cast<std::size_t>(end - out) < best_cost)
+                    return Error::OutputTooSmall;
                 if (best.length >= kMinMatchLength) {
                     raw(out, data.subspan(start, split));
                     reference(out, best.length, best.distance);
@@ -465,11 +475,11 @@ class Compressor {
                 insert<I>(data, pos);
             }
         }
-        return static_cast<std::size_t>(out - output.data());
+        return static_cast<Result>(out - output.data());
     }
 
     template <Index I>
-    std::size_t optimal(const Input data, const Output output) noexcept {
+    Result optimal(const Input data, const Output output) noexcept {
         const auto n = data.size();
         for (std::size_t i = 0; i < n; ++i) {
             matches_[i] = StoredMatch{find_insert<I>(data, i, kNil)};
@@ -527,6 +537,7 @@ class Compressor {
             costs[slot + kCostWindow] = best;
             choices_[i] = choice;
         }
+        if (costs[0] > output.size()) return Error::OutputTooSmall;
         Byte *out = output.data();
         for (std::size_t i = 0; i < n;) {
             const auto choice = choices_[i];
@@ -547,11 +558,11 @@ class Compressor {
             }
             i += len;
         }
-        return static_cast<std::size_t>(out - output.data());
+        return static_cast<Result>(out - output.data());
     }
 
     template <Index I>
-    std::size_t compress_level(const Input data, const Output output, const Level level) noexcept {
+    Result compress_level(const Input data, const Output output, const Level level) noexcept {
         if (level == Level::Fast) {
             return fast<I>(data, output);
         }
@@ -562,18 +573,17 @@ class Compressor {
     }
 
 public:
-    /// Input/output are borrowed and must not overlap. Output needs at least twice the input size;
-    /// capacity is checked once before workspace allocation or writes.
+    /// Input/output are borrowed and must not overlap. Twice the input size is a safe output bound;
+    /// smaller buffers succeed if the encoded result fits. On failure discard any partial output.
     /// Input size must not exceed (UINT32_MAX / 2 - 16) / 2; allocation failure terminates the process.
     /// Each concurrent caller needs its own Compressor and output storage.
     [[nodiscard]] Result compress(const Input data, const Output output,
                                   const Level level = Level::Best, const Index index = Index::Chain) noexcept {
-        if (data.size() > output.size() / 2) return {.status = Status::OutputTooSmall};
         if (data.empty()) return {};
+        if (output.empty()) return Error::OutputTooSmall;
         prepare(data.size(), index, level);
-        const auto size = index == Index::Chain ? compress_level<Index::Chain>(data, output, level)
-                                                : compress_level<Index::Grouped>(data, output, level);
-        return {.status = Status::Ok, .size = size};
+        return index == Index::Chain ? compress_level<Index::Chain>(data, output, level)
+                                     : compress_level<Index::Grouped>(data, output, level);
     }
 };
 
@@ -627,13 +637,13 @@ using Compressor = impl::Compressor;
 /// Input/output are borrowed and must not overlap. Output needs at least five times the input size.
 /// Capacity is checked once; malformed input may leave a decoded prefix.
 [[nodiscard]] inline Result decompress(const Input data, const Output output) noexcept {
-    if (data.size() > output.size() / 5) return {.status = Status::OutputTooSmall};
+    if (data.size() > output.size() / 5) return Error::OutputTooSmall;
     Byte *const out = output.data();
     std::size_t i = 0;
     std::size_t written = 0;
     while (i < data.size()) {
         if (const Byte c = data[i++]; c >= 1 && c <= impl::kMaxRawLength) {
-            if (data.size() - i < c) return {.status = Status::InvalidInput};
+            if (data.size() - i < c) return Error::InvalidInput;
             std::memcpy(out + written, data.data() + i, c);
             written += c;
             i += c;
@@ -643,16 +653,16 @@ using Compressor = impl::Compressor;
             out[written++] = 32;
             out[written++] = c ^ 128;
         } else {
-            if (i == data.size()) return {.status = Status::InvalidInput};
+            if (i == data.size()) return Error::InvalidInput;
             const unsigned code = ((static_cast<unsigned>(c) << 8) | data[i++]) & 0x3fff;
             const unsigned distance = code >> impl::kLengthBits;
             const unsigned length = (code & 0x07) + impl::kMinMatchLength;
-            if (distance == 0 || distance > written) return {.status = Status::InvalidInput};
+            if (distance == 0 || distance > written) return Error::InvalidInput;
             impl::copy_reference(out + written, distance, length);
             written += length;
         }
     }
-    return {.status = Status::Ok, .size = written};
+    return written;
 }
 
 } // namespace palmdoc

@@ -78,10 +78,10 @@ nb::bytes compress(const Buffer &data, const std::string_view level_name) {
         output.resize(2 * size);
         result = palmdoc::compress(compressor(), input, output, level);
     }
-    if (!result) {
+    if (palmdoc::is_error(result)) {
         throw std::runtime_error("PalmDOC compression failed");
     }
-    return nb::bytes(output.data(), result.size);
+    return nb::bytes(output.data(), result);
 }
 
 nb::list compress_blocks(const Buffer &data, const Py_ssize_t block_size,
@@ -113,10 +113,10 @@ nb::list compress_blocks(const Buffer &data, const Py_ssize_t block_size,
             const auto length = std::min(stride, size - offset);
             const auto result = palmdoc::compress(
                 context, {input + offset, length}, {output.get() + 2 * offset, 2 * length}, level);
-            if (!result) {
+            if (palmdoc::is_error(result)) {
                 throw std::runtime_error("PalmDOC compression failed");
             }
-            lengths[block] = result.size;
+            lengths[block] = result;
         }
     }
 
@@ -146,13 +146,13 @@ nb::bytes decompress(const Buffer &data) {
         output.resize(5 * size);
         result = palmdoc::decompress(input, output);
     }
-    if (result.status == palmdoc::Status::InvalidInput) {
+    if (result == palmdoc::Error::InvalidInput) {
         throw nb::value_error("Malformed PalmDOC record");
     }
-    if (!result) {
+    if (palmdoc::is_error(result)) {
         throw std::runtime_error("PalmDOC decompression failed");
     }
-    return nb::bytes(output.data(), result.size);
+    return nb::bytes(output.data(), result);
 }
 
 nb::bytes decompress_blocks(const Buffer &data, const nb::list &ranges) {
@@ -198,8 +198,8 @@ nb::bytes decompress_blocks(const Buffer &data, const nb::list &ranges) {
             if (!length) continue;
             const auto result = palmdoc::decompress(
                 {input + start, length}, {output.get() + written, 5 * length});
-            if (!result) throw nb::value_error("Malformed PalmDOC record");
-            written += result.size;
+            if (palmdoc::is_error(result)) throw nb::value_error("Malformed PalmDOC record");
+            written += result;
         }
     }
     return nb::bytes(output.get(), written);

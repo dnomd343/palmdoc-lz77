@@ -1,5 +1,5 @@
 PY_SOURCES := src/palmdoc_lz77/ tests/ ../benchmarks/
-BENCH_ARGS ?=
+BENCH_ARGS ?= --in-process --processes 1 --values 3 --warmups 1 --min-time 0.04
 
 .PHONY: check format test benchmark build
 
@@ -15,7 +15,7 @@ test:
 	uv run pytest
 
 benchmark:
-	uv run python ../benchmarks/bench_blocks.py $(BENCH_ARGS)
+	uv run python ../benchmarks/bench_codec.py $(BENCH_ARGS)
 
 build:
 	uv build

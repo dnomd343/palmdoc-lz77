@@ -15,6 +15,11 @@ if(PALMDOC_ENABLE_BENCHMARK)
     add_subdirectory("${PALMDOC_THIRD_PARTY}/benchmark" EXCLUDE_FROM_ALL)
 endif()
 
+if(PALMDOC_C_FFI AND PALMDOC_ENABLE_TESTING)
+    enable_language(C)
+    add_subdirectory("${PALMDOC_THIRD_PARTY}/Unity" EXCLUDE_FROM_ALL)
+endif()
+
 if(PALMDOC_PYTHON_FFI)
     if(CMAKE_VERSION VERSION_LESS 3.18)
         message(FATAL_ERROR "PALMDOC_PYTHON_FFI requires CMake 3.18 or newer")

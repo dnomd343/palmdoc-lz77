@@ -27,3 +27,7 @@ if(PALMDOC_ENABLE_TESTING)
     add_test(NAME palmdoc_lz77_c.contract COMMAND palmdoc_c_test)
     set_tests_properties(palmdoc_lz77_c.contract PROPERTIES LABELS c_ffi)
 endif()
+
+if(PALMDOC_ENABLE_BENCHMARK)
+    add_subdirectory(benchmarks)
+endif()

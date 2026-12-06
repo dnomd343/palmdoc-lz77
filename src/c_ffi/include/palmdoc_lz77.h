@@ -33,7 +33,7 @@ typedef uint64_t palmdoc_result;
 
 #define PALMDOC_ERROR_MIN (UINT64_MAX - UINT64_C(255)) /* Start of the reserved error range. */
 
-static inline int palmdoc_is_error(palmdoc_result result) {
+static inline int palmdoc_is_error(palmdoc_result result) PALMDOC_NOEXCEPT {
     return result >= PALMDOC_ERROR_MIN;
 }
 

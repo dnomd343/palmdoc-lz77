@@ -1,6 +1,6 @@
-add_executable(palmdoc_c_bench benchmark.cc ../bindings.cc)
-target_include_directories(palmdoc_c_bench PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include")
-target_link_libraries(palmdoc_c_bench PRIVATE benchmark::benchmark palmdoc::lz77)
+add_executable(palmdoc_c_bench benchmark.cc)
+target_link_libraries(palmdoc_c_bench PRIVATE benchmark::benchmark palmdoc::lz77_c)
+target_compile_features(palmdoc_c_bench PRIVATE cxx_std_20)
 set_target_properties(palmdoc_c_bench PROPERTIES
     CXX_EXTENSIONS OFF RUNTIME_OUTPUT_DIRECTORY "$<1:${PROJECT_BINARY_DIR}>")
 
@@ -17,5 +17,5 @@ endif()
 include(CheckIPOSupported)
 check_ipo_supported(RESULT PALMDOC_C_IPO_SUPPORTED LANGUAGES CXX)
 if(PALMDOC_C_IPO_SUPPORTED)
-    set_property(TARGET palmdoc_c_bench benchmark PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+    set_property(TARGET palmdoc_c_bench palmdoc_lz77_c benchmark PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
 endif()

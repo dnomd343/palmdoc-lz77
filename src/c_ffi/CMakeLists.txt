@@ -9,6 +9,17 @@ set_target_properties(palmdoc_lz77_c PROPERTIES
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON)
 
+if(MSVC)
+    target_compile_options(palmdoc_lz77_c PRIVATE /GR- /EHs-c-)
+    target_compile_definitions(palmdoc_lz77_c PRIVATE _HAS_EXCEPTIONS=0)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(palmdoc_lz77_c PRIVATE
+        -fno-rtti -fno-exceptions
+        -fno-unwind-tables -fno-asynchronous-unwind-tables)
+else()
+    message(FATAL_ERROR "PalmDOC C wrapper requires Clang, GCC or MSVC")
+endif()
+
 install(TARGETS palmdoc_lz77_c ARCHIVE DESTINATION lib)
 
 if(PALMDOC_ENABLE_TESTING)

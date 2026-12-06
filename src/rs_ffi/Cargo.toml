@@ -1,0 +1,27 @@
+[package]
+name = "palmdoc-lz77"
+version = "0.1.0"
+edition = "2021"
+
+authors = ["Dnomd343 <dnomd343@gmail.com>"]
+description = "Rust bindings for the PalmDOC LZ77 codec"
+categories = ["compression", "external-ffi-bindings"]
+keywords = ["palmdoc", "compression", "lz77", "ffi"]
+repository = "https://github.com/dnomd343/palmdoc-lz77.git"
+license = "MIT"
+readme = "README.md"
+
+links = "palmdoc_lz77"
+include = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "README.md",
+    "LICENSE",
+    "build.rs",
+    "palmdoc_lz77/**",
+    "src/**",
+    "tests/**",
+]
+
+[build-dependencies]
+cmake = "0.1"

@@ -25,3 +25,7 @@ include = [
 
 [build-dependencies]
 cmake = "0.1"
+
+[[bench]]
+name = "codec"
+harness = false

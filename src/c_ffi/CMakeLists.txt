@@ -9,6 +9,8 @@ set_target_properties(palmdoc_lz77_c PROPERTIES
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON)
 
+install(TARGETS palmdoc_lz77_c ARCHIVE DESTINATION lib)
+
 if(PALMDOC_ENABLE_TESTING)
     add_executable(palmdoc_c_test tests/contract.c bindings.cc)
     target_compile_features(palmdoc_c_test PRIVATE c_std_99)

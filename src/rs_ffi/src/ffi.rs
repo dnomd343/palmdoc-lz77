@@ -1,4 +1,4 @@
-//! Bindings to the public C API in palmdoc_lz77/include/palmdoc_lz77.h.
+//! Bindings to the public C API in src/c_ffi/include/palmdoc_lz77.h.
 
 use std::ffi::c_void;
 
@@ -33,10 +33,5 @@ extern "C" {
         output: *mut c_void,
         capacity: usize,
     ) -> u64;
-    pub(super) fn palmdoc_decompress(
-        input: *const c_void,
-        size: usize,
-        output: *mut c_void,
-        capacity: usize,
-    ) -> u64;
+    pub(super) fn palmdoc_decompress(input: *const c_void, size: usize, output: *mut c_void, capacity: usize) -> u64;
 }

@@ -25,10 +25,7 @@ fn measure(mut operation: impl FnMut(), smoke: bool) -> (u64, f64) {
             break;
         }
     }
-    (
-        iterations,
-        start.elapsed().as_secs_f64() / iterations as f64,
-    )
+    (iterations, start.elapsed().as_secs_f64() / iterations as f64)
 }
 
 fn main() {

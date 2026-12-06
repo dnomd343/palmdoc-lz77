@@ -25,10 +25,7 @@ pub unsafe trait Buffer {
     /// # Safety
     /// The caller must preserve initialization of previously initialized bytes,
     /// including on failure, and must not deinitialize them through this view.
-    unsafe fn prepare(
-        &mut self,
-        suggested_capacity: usize,
-    ) -> Result<&mut [MaybeUninit<u8>], Error>;
+    unsafe fn prepare(&mut self, suggested_capacity: usize) -> Result<&mut [MaybeUninit<u8>], Error>;
 
     /// Publish the initialized prefix after a successful write.
     ///
@@ -43,10 +40,7 @@ pub unsafe trait Buffer {
 // Clearing its length keeps partially written output inaccessible on failure.
 unsafe impl Buffer for Vec<u8> {
     #[inline]
-    unsafe fn prepare(
-        &mut self,
-        suggested_capacity: usize,
-    ) -> Result<&mut [MaybeUninit<u8>], Error> {
+    unsafe fn prepare(&mut self, suggested_capacity: usize) -> Result<&mut [MaybeUninit<u8>], Error> {
         self.clear();
         if self.capacity() < suggested_capacity {
             self.try_reserve_exact(suggested_capacity)

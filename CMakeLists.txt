@@ -13,7 +13,9 @@ target_compile_features(palmdoc_lz77 INTERFACE cxx_std_20)
 target_include_directories(palmdoc_lz77 INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
-include(third_party/ThirdParty.cmake)
+if(IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
+    include(third_party/ThirdParty.cmake)
+endif()
 
 if(PALMDOC_ENABLE_TESTING)
     enable_testing()
@@ -22,6 +24,10 @@ endif()
 
 if(PALMDOC_ENABLE_BENCHMARK)
     add_subdirectory(benchmarks)
+endif()
+
+if(DEFINED CARGO_PKG_VERSION AND NOT "${CARGO_PKG_VERSION}" STREQUAL "${PROJECT_VERSION}")
+    message(FATAL_ERROR "PalmDOC version mismatch: `${PROJECT_VERSION}` vs `${CARGO_PKG_VERSION}`")
 endif()
 
 if(PALMDOC_C_FFI)

@@ -24,6 +24,9 @@
 //! allocation failure terminates the process; Rust output and context creation
 //! report recoverable allocation failures.
 
+// Carry the C++ runtime link directives to downstream binaries.
+extern crate link_cplusplus;
+
 mod buffer;
 mod codec;
 mod error;

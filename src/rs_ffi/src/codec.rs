@@ -17,11 +17,7 @@ fn result_size(result: u64) -> Result<usize, Error> {
 
 // SAFETY: the native writer initialized the complete successful prefix in the
 // last prepared storage. No storage changes occurred after preparation.
-unsafe fn finish_output<B: Buffer + ?Sized>(
-    output: &mut B,
-    result: u64,
-    capacity: usize,
-) -> Result<&[u8], Error> {
+unsafe fn finish_output<B: Buffer + ?Sized>(output: &mut B, result: u64, capacity: usize) -> Result<&[u8], Error> {
     let written = result_size(result)?;
     if written > capacity {
         return Err(Error::NativeFailure);
@@ -130,11 +126,7 @@ pub fn compress(data: &[u8], level: Level) -> Result<Vec<u8>, Error> {
 /// See [`Compressor::compress`] for buffer requirements. Output is unchanged
 /// if context creation fails.
 #[inline]
-pub fn compress_into<'a, B: Buffer + ?Sized>(
-    data: &[u8],
-    output: &'a mut B,
-    level: Level,
-) -> Result<&'a [u8], Error> {
+pub fn compress_into<'a, B: Buffer + ?Sized>(data: &[u8], output: &'a mut B, level: Level) -> Result<&'a [u8], Error> {
     Compressor::new()?.compress(data, output, level)
 }
 
@@ -149,10 +141,7 @@ pub fn decompress(data: &[u8]) -> Result<Vec<u8>, Error> {
 ///
 /// Fixed buffers currently require `5 * data.len()` bytes, even for smaller
 /// results. Vec reserves this bound automatically. See [`Buffer`] for errors.
-pub fn decompress_into<'a, B: Buffer + ?Sized>(
-    data: &[u8],
-    output: &'a mut B,
-) -> Result<&'a [u8], Error> {
+pub fn decompress_into<'a, B: Buffer + ?Sized>(data: &[u8], output: &'a mut B) -> Result<&'a [u8], Error> {
     // SAFETY: bound queries access no memory. Preparation preserves initialized
     // bytes. C writes within capacity, never reads uninitialized output, retains
     // no pointers, and initializes the full successful prefix.
@@ -161,12 +150,7 @@ pub fn decompress_into<'a, B: Buffer + ?Sized>(
         let storage = output.prepare(result_size(bound).unwrap_or(0))?;
         result_size(bound)?;
         let capacity = storage.len();
-        let result = ffi::palmdoc_decompress(
-            data.as_ptr().cast(),
-            data.len(),
-            storage.as_mut_ptr().cast(),
-            capacity,
-        );
+        let result = ffi::palmdoc_decompress(data.as_ptr().cast(), data.len(), storage.as_mut_ptr().cast(), capacity);
         finish_output(output, result, capacity)
     }
 }
@@ -180,27 +164,16 @@ mod tests {
         assert_eq!(result_size(0), Ok(0));
         assert_eq!(result_size(4096), Ok(4096));
         assert_eq!(result_size(u64::MAX), Err(Error::OutputTooSmall));
-        assert_eq!(
-            result_size(ffi::ERROR_INVALID_INPUT),
-            Err(Error::InvalidInput)
-        );
+        assert_eq!(result_size(ffi::ERROR_INVALID_INPUT), Err(Error::InvalidInput));
         assert_eq!(result_size(ffi::ERROR_MIN), Err(Error::NativeFailure));
-        assert_eq!(
-            result_size(ffi::ERROR_INPUT_TOO_LARGE),
-            Err(Error::InputTooLarge)
-        );
+        assert_eq!(result_size(ffi::ERROR_INPUT_TOO_LARGE), Err(Error::InputTooLarge));
     }
 
     #[test]
     fn rejects_unrepresentable_output_bounds() {
         for size in [usize::MAX, isize::MAX as usize / 2 + 1] {
             // SAFETY: bound queries accept lengths without accessing buffers.
-            for bound in unsafe {
-                [
-                    ffi::palmdoc_compress_bound(size),
-                    ffi::palmdoc_decompress_bound(size),
-                ]
-            } {
+            for bound in unsafe { [ffi::palmdoc_compress_bound(size), ffi::palmdoc_decompress_bound(size)] } {
                 assert_eq!(result_size(bound), Err(Error::InputTooLarge));
             }
         }

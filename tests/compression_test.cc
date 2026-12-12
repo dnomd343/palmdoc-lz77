@@ -105,7 +105,7 @@ TEST_F(Compression, EmptyInput) {
 
 TEST_F(Compression, InputSizeBoundaries) {
     std::mt19937 rng(kRandomSeed);
-    for (const unsigned size : {2046, 2047, 2048, 2049, 4095, 4096, 4097, 65535, 65536, 65537}) {
+    for (const unsigned size : {2046, 2047, 2048, 2049, 4095, 4096, 4097, 58252, 58253, 65535, 65536, 65537}) {
         for (const unsigned alphabet : {1, 4, 256}) {
             SCOPED_TRACE(testing::Message() << "length=" << size << ", alphabet=" << alphabet);
             const auto input = RandomBytes(rng, size, alphabet);

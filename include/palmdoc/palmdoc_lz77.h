@@ -20,6 +20,9 @@
 #if defined(__SSE4_1__)
 #include <smmintrin.h>
 #endif
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
 
 namespace palmdoc {
 
@@ -550,24 +553,62 @@ class BestCompressor {
     }
 
 #if defined(__SSE4_1__)
-    // Reduce eight unsigned candidate costs to their minimum.
-    static std::uint32_t minimum_cost(const __m128i a, const __m128i b) noexcept {
-        auto costs = _mm_min_epu32(a, b);
-        costs = _mm_min_epu32(costs, _mm_shuffle_epi32(costs, _MM_SHUFFLE(1, 0, 3, 2)));
-        costs = _mm_min_epu32(costs, _mm_shuffle_epi32(costs, _MM_SHUFFLE(2, 3, 0, 1)));
-        return static_cast<std::uint32_t>(_mm_cvtsi128_si32(costs));
+    std::uint32_t select_tokens(const Input data) noexcept {
+        if (compress_bound(data.size()) < UINT16_MAX) return select_tokens_simd<false>(data);
+        return select_tokens_simd<true>(data);
     }
 
-    // Find the first lane equal to a minimum present in the two vectors.
-    static unsigned first_minimum(const __m128i a, const __m128i b, const std::uint32_t minimum) noexcept {
-        const auto target = _mm_set1_epi32(static_cast<int>(minimum));
-        const auto low = static_cast<unsigned>(_mm_movemask_ps(_mm_castsi128_ps(_mm_cmpeq_epi32(a, target))));
-        const auto high = static_cast<unsigned>(_mm_movemask_ps(_mm_castsi128_ps(_mm_cmpeq_epi32(b, target))));
-        return static_cast<unsigned>(std::countr_zero(low | (high << 4)));
-    }
-#endif
+    // Keep the next ten suffix costs relative to a common base in two registers.
+    template <bool Rebase>
+    std::uint32_t select_tokens_simd(const Input data) noexcept {
+        auto recent = _mm_insert_epi16(_mm_set1_epi16(-1), 0, 0);
+        auto older = _mm_set1_epi16(-1);
+        std::uint32_t base = 0;
+        std::uint32_t next = 0;
+        std::uint32_t after_next = UINT16_MAX;
+        for (std::size_t i = data.size(); i-- > 0;) {
+            std::uint32_t best = UINT32_MAX;
+            Byte choice = 0;
+            const auto consider = [&](const std::uint32_t token_cost, const unsigned length,
+                                      const TokenKind kind) noexcept {
+                choice = token_cost < best ? ParseEntry::encode_choice(kind, length) : choice;
+                best = std::min(best, token_cost);
+            };
+            if (is_literal(data[i])) consider(1 + next, 1, TokenKind::Literal);
+            if (is_space_pair(data, i)) consider(1 + after_next, 2, TokenKind::SpacePair);
 
-    // Select the cheapest tokens and return the complete encoded size.
+            // Saturation keeps unreachable suffixes invalid. MINPOS breaks ties by first lane.
+            const auto raw = _mm_adds_epu16(recent, _mm_setr_epi16(1, 2, 3, 4, 5, 6, 7, 8));
+            const auto raw_min = _mm_minpos_epu16(raw);
+            consider(_mm_extract_epi16(raw_min, 0) + 1, _mm_extract_epi16(raw_min, 1) + 1, TokenKind::Raw);
+            if (entries_[i].length() >= kMinMatchLength) {
+                const auto limit = _mm_set1_epi16(entries_[i].length());
+                const auto invalid = _mm_cmpgt_epi16(_mm_setr_epi16(3, 4, 5, 6, 7, 8, 9, 10), limit);
+                const auto refs = _mm_alignr_epi8(older, recent, 4);
+                const auto ref_min = _mm_minpos_epu16(_mm_or_si128(refs, invalid));
+                consider(_mm_extract_epi16(ref_min, 0) + 2, _mm_extract_epi16(ref_min, 1) + 3, TokenKind::Reference);
+            }
+
+            // Encoding any prefix of up to 16 bytes costs at most 32. Subtracting the
+            // same offset from every lane preserves ordering and cannot underflow.
+            constexpr std::uint32_t offset = 1u << 14;
+            if (Rebase && best >= 2 * offset) [[unlikely]] {
+                const auto delta = _mm_set1_epi16(offset);
+                recent = _mm_sub_epi16(recent, delta);
+                older = _mm_sub_epi16(older, delta);
+                best -= offset;
+                next -= offset;
+                base += offset;
+            }
+            older = _mm_alignr_epi8(older, recent, 14);
+            recent = _mm_insert_epi16(_mm_slli_si128(recent, 2), best, 0);
+            after_next = next;
+            next = best;
+            entries_[i].select(choice);
+        }
+        return base + next;
+    }
+#else
     std::uint32_t select_tokens(const Input data) noexcept {
         // Duplicate the ring so SIMD loads stay contiguous across wraparound.
         std::array<std::uint32_t, kCostWindow * 2> costs;
@@ -617,26 +658,6 @@ class BestCompressor {
                     consider(ref_min + 2, vminvq_u32(lengths), TokenKind::Reference);
                 }
             }
-#elif defined(__SSE4_1__)
-            const auto a =
-                _mm_add_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i *>(cost + 1)), _mm_setr_epi32(1, 2, 3, 4));
-            const auto b =
-                _mm_add_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i *>(cost + 5)), _mm_setr_epi32(5, 6, 7, 8));
-            if (const auto raw_min = minimum_cost(a, b); raw_min + 1 < best) {
-                consider(raw_min + 1, first_minimum(a, b, raw_min) + 1, TokenKind::Raw);
-            }
-
-            if (entries_[i].length() >= kMinMatchLength) {
-                const auto limit = _mm_set1_epi32(static_cast<int>(entries_[i].length()));
-                const auto invalid = _mm_set1_epi32(static_cast<int>(kUnreachableCost));
-                const auto ref_a = _mm_blendv_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i *>(cost + 3)),
-                                                   invalid, _mm_cmpgt_epi32(_mm_setr_epi32(3, 4, 5, 6), limit));
-                const auto ref_b = _mm_blendv_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i *>(cost + 7)),
-                                                   invalid, _mm_cmpgt_epi32(_mm_setr_epi32(7, 8, 9, 10), limit));
-                if (const auto ref_min = minimum_cost(ref_a, ref_b); ref_min + 2 < best) {
-                    consider(ref_min + 2, first_minimum(ref_a, ref_b, ref_min) + 3, TokenKind::Reference);
-                }
-            }
 #else
             const auto raw_limit = std::min<std::size_t>(kMaxRawLength, data.size() - i);
             for (unsigned len = 1; len <= raw_limit; ++len) {
@@ -653,6 +674,7 @@ class BestCompressor {
         }
         return costs[0];
     }
+#endif
 
     // Emit selected tokens into output space sufficient for the complete DP cost.
     [[nodiscard]] Result emit_tokens(const Input data, Byte *output) const noexcept {
@@ -736,8 +758,16 @@ inline void copy_reference(Byte *const destination, const unsigned distance, con
         }
         return;
     }
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__x86_64__)
     if (distance == 1) {
+#if defined(__AVX2__)
+        if (length >= 8) {
+            const auto bytes = _mm_broadcastb_epi8(_mm_cvtsi32_si128(*source));
+            std::memcpy(destination, &bytes, 8);
+            std::memcpy(destination + length - 2, &bytes, 2);
+            return;
+        }
+#endif
         std::memset(destination, *source, length);
         return;
     }
@@ -776,7 +806,21 @@ template <bool CheckOutput>
                 out[written++] = c;
             } else if (c < 128) {
                 if (data.size() - i < c) return Error::MalformedInput;
+#if defined(__x86_64__)
+                const auto *source = data.data() + i;
+                auto *destination = out + written;
+                if (c >= 4) {
+                    std::memcpy(destination, source, 4);
+                    std::memcpy(destination + c - 4, source + c - 4, 4);
+                } else if (c >= 2) {
+                    std::memcpy(destination, source, 2);
+                    destination[c - 1] = source[c - 1];
+                } else {
+                    *destination = *source;
+                }
+#else
                 std::memcpy(out + written, data.data() + i, c);
+#endif
                 written += c;
                 i += c;
             } else if (c >= 192) {

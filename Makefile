@@ -22,7 +22,7 @@ benchmark: $(BENCH_CORPUS)
 	cmake -S . -B "$(BENCH_BUILD)" \
 		-DCMAKE_BUILD_TYPE=Release -DPALMDOC_ENABLE_TESTING=OFF -DPALMDOC_ENABLE_BENCHMARK=ON
 	cmake --build "$(BENCH_BUILD)" --config Release --target palmdoc_bench --parallel
-	$(PYTHON) benchmarks/run.py --build-dir "$(BENCH_BUILD)" --corpus "$(BENCH_CORPUS)"
+	$(PYTHON) benchmarks/bench.py --build-dir "$(BENCH_BUILD)" --corpus "$(BENCH_CORPUS)"
 
 benchmarks/datasets/blocks:
 	$(PYTHON) benchmarks/datasets/build.py

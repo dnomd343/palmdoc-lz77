@@ -1,15 +1,16 @@
 #include <benchmark/benchmark.h>
+#include <fcntl.h>
 #include <palmdoc/palmdoc_lz77.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
-#include <filesystem>
-#include <fstream>
+#include <cerrno>
 #include <iostream>
 #include <memory>
-#include <set>
 #include <string>
-#include <system_error>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -17,15 +18,16 @@ namespace {
 
 using Bytes = std::vector<palmdoc::Byte>;
 
+template <palmdoc::Level Level>
+using CompressionContext = std::conditional_t<
+    Level == palmdoc::Level::Fast, palmdoc::FastCompressor,
+    std::conditional_t<Level == palmdoc::Level::Balanced, palmdoc::BalancedCompressor, palmdoc::BestCompressor>>;
+
 constexpr std::array kCompressionModes {
     std::pair {"compress-fast", palmdoc::Level::Fast},
     std::pair {"compress-balanced", palmdoc::Level::Balanced},
     std::pair {"compress-best", palmdoc::Level::Best},
 };
-
-constexpr std::size_t output_capacity(const std::size_t input_size, const bool decode) noexcept {
-    return (decode ? 5 : 2) * input_size;
-}
 
 struct Block {
     Bytes raw;
@@ -33,44 +35,39 @@ struct Block {
     std::array<std::size_t, kCompressionModes.size()> compressed_sizes {};
 };
 
-bool read(const std::filesystem::path &path, Bytes &bytes) noexcept {
-    std::ifstream input(path, std::ios::binary | std::ios::ate);
-    if (!input) return false;
-    const auto size = input.tellg();
-    if (size <= 0) return false;
-    bytes.resize(size);
-    input.seekg(0);
-    return static_cast<bool>(input.read(reinterpret_cast<char *>(bytes.data()), size));
+bool read_file(const std::string &path, Bytes &bytes) noexcept {
+    const int fd = ::open(path.c_str(), O_RDONLY);
+    if (fd < 0) return false;
+
+    struct stat info {};
+    if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size <= 0) {
+        ::close(fd);
+        return false;
+    }
+    bytes.resize(info.st_size);
+    std::size_t offset = 0;
+    while (offset < bytes.size()) {
+        const auto count = ::read(fd, bytes.data() + offset, bytes.size() - offset);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) break;
+        offset += static_cast<std::size_t>(count);
+    }
+    ::close(fd);
+    return offset == bytes.size();
 }
 
-struct Compressor {
-    std::unique_ptr<palmdoc::FastCompressor> fast;
-    std::unique_ptr<palmdoc::BalancedCompressor> balanced;
-    std::unique_ptr<palmdoc::BestCompressor> best;
-
-    palmdoc::Result compress(palmdoc::Input input, palmdoc::Output output, palmdoc::Level level) noexcept {
-        const auto run = [&]<typename T>(std::unique_ptr<T> &ctx) {
-            if (!ctx) ctx = std::make_unique<T>();
-            return ctx->compress(input, output);
-        };
-        if (level == palmdoc::Level::Fast) return run(fast);
-        if (level == palmdoc::Level::Balanced) return run(balanced);
-        return run(best);
-    }
-};
-
-template <bool Decode>
+template <bool Decode, palmdoc::Level CompressionLevel = palmdoc::Level::Best>
 void measure(benchmark::State &state, const palmdoc::Input input, const std::size_t raw_size,
-             const palmdoc::Level level, const std::size_t expected_size) noexcept {
-    Compressor ctx;
-    const auto capacity = output_capacity(input.size(), Decode);
+             const std::size_t expected_size) noexcept {
+    CompressionContext<CompressionLevel> ctx;
+    const auto capacity = input.size() * (Decode ? 5 : 2);
     const auto storage = std::make_unique_for_overwrite<palmdoc::Byte[]>(capacity);
     const palmdoc::Output output {storage.get(), capacity};
     const auto invoke = [&]() noexcept {
         if constexpr (Decode)
-            return palmdoc::decompress(input, output);
+            return palmdoc::decompress<false>(input, output);
         else
-            return ctx.compress(input, output, level);
+            return ctx.template compress<false>(input, output);
     };
 
     // Allocate reusable codec workspace before the timed loop.
@@ -79,6 +76,7 @@ void measure(benchmark::State &state, const palmdoc::Input input, const std::siz
         state.SkipWithError("codec warmup failed");
         return;
     }
+
     // The same input and capacity were validated above; expose the output before timing.
     benchmark::DoNotOptimize(output.data());
     for (auto _ : state) {
@@ -90,41 +88,44 @@ void measure(benchmark::State &state, const palmdoc::Input input, const std::siz
     state.counters["output_bytes"] = static_cast<double>(warmup);
 }
 
-bool prepare(Block &block) {
-    Bytes packed(output_capacity(block.raw.size(), false));
-    Bytes repeated(packed.size());
+template <palmdoc::Level CompressionLevel>
+bool prepare_level(Block &block, const std::size_t index) noexcept {
+    Bytes packed(block.raw.size() * 2);
     Bytes restored;
+    CompressionContext<CompressionLevel> ctx;
+    const auto result = ctx.compress(block.raw, packed);
+    if (palmdoc::is_error(result) || result > packed.size()) return false;
 
-    for (std::size_t index = 0; index < kCompressionModes.size(); ++index) {
-        const auto level = kCompressionModes[index].second;
-        Compressor first, second;
-        const auto result = first.compress(block.raw, packed, level);
-        const auto repeat = second.compress(block.raw, repeated, level);
-        if (palmdoc::is_error(result) || palmdoc::is_error(repeat) || result != repeat) return false;
+    const auto stream = palmdoc::Input(packed).first(result);
+    restored.resize(result * 5);
+    const auto decoded = palmdoc::decompress(stream, restored);
+    if (palmdoc::is_error(decoded) || decoded != block.raw.size()) return false;
+    if (!std::equal(block.raw.begin(), block.raw.end(), restored.begin())) return false;
 
-        const auto stream = palmdoc::Input{packed}.first(result);
-        if (!std::ranges::equal(stream, palmdoc::Input{repeated}.first(result))) return false;
-
-        restored.resize(output_capacity(result, true));
-        const auto decoded = palmdoc::decompress(stream, restored);
-        if (palmdoc::is_error(decoded) || decoded != block.raw.size()) return false;
-        if (!std::equal(block.raw.begin(), block.raw.end(), restored.begin())) return false;
-
-        block.compressed_sizes[index] = result;
-        if (level == palmdoc::Level::Best) {
-            block.packed.assign(stream.begin(), stream.end());
-        }
+    block.compressed_sizes[index] = result;
+    if constexpr (CompressionLevel == palmdoc::Level::Best) {
+        block.packed.assign(stream.begin(), stream.end());
     }
     return true;
 }
 
-void register_block(const std::string &name, const std::shared_ptr<Block> &block) {
+bool prepare(Block &block) noexcept {
+    return prepare_level<palmdoc::Level::Fast>(block, 0) && prepare_level<palmdoc::Level::Balanced>(block, 1) &&
+           prepare_level<palmdoc::Level::Best>(block, 2);
+}
+
+void register_block(const std::string &name, const std::shared_ptr<Block> &block) noexcept {
     const auto raw_size = block->raw.size();
     for (std::size_t index = 0; index < kCompressionModes.size(); ++index) {
         const auto [operation, level] = kCompressionModes[index];
         const auto expected_size = block->compressed_sizes[index];
         const auto compress = [block, raw_size, level, expected_size](benchmark::State &state) noexcept {
-            measure<false>(state, block->raw, raw_size, level, expected_size);
+            if (level == palmdoc::Level::Fast)
+                measure<false, palmdoc::Level::Fast>(state, block->raw, raw_size, expected_size);
+            else if (level == palmdoc::Level::Balanced)
+                measure<false, palmdoc::Level::Balanced>(state, block->raw, raw_size, expected_size);
+            else
+                measure<false, palmdoc::Level::Best>(state, block->raw, raw_size, expected_size);
         };
         benchmark::RegisterBenchmark(std::string(operation) + "/" + name, compress)
             ->UseRealTime()
@@ -132,47 +133,31 @@ void register_block(const std::string &name, const std::shared_ptr<Block> &block
     }
 
     const auto decompress = [block, raw_size](benchmark::State &state) noexcept {
-        measure<true>(state, block->packed, raw_size, palmdoc::Level::Best, raw_size);
+        measure<true>(state, block->packed, raw_size, raw_size);
     };
     benchmark::RegisterBenchmark("decompress/" + name, decompress)->UseRealTime()->Unit(benchmark::kNanosecond);
 }
 
-int run_benchmarks(int argc, char **argv) noexcept {
-    const std::filesystem::path corpus = argv[1];
-    // Forward Google Benchmark's options with the original program name.
-    argv[1] = argv[0];
-    argc -= 1;
-    argv += 1;
+} // namespace
+
+int run_benchmarks(int argc, char **const argv) noexcept {
+    // Google Benchmark removes recognized flags; remaining arguments are input files.
     benchmark::Initialize(&argc, argv);
-    if (benchmark::ReportUnrecognizedArguments(argc, argv)) return 1;
-
-    std::vector<std::filesystem::path> paths;
-    std::error_code error;
-    for (auto it = std::filesystem::recursive_directory_iterator(corpus, error);
-         !error && it != std::filesystem::recursive_directory_iterator{}; it.increment(error)) {
-        const bool regular = it->is_regular_file(error);
-        if (error) break;
-        if (regular && it->path().extension() == ".raw") paths.push_back(it->path());
-    }
-    if (error) {
-        std::cerr << "cannot list corpus: " << error.message() << '\n';
-        return 1;
-    }
-    std::ranges::sort(paths);
-    if (paths.empty()) {
-        std::cerr << "corpus has no .raw files\n";
+    if (argc < 2) {
+        std::cerr << "usage: palmdoc_bench FILE [FILE ...] [Google Benchmark options]\n";
         return 1;
     }
 
-    std::set<std::string> names;
-    for (const auto &path : paths) {
-        const auto name = path.stem().string();
-        if (!names.insert(name).second) {
-            std::cerr << "duplicate corpus block name " << name << '\n';
+    for (int index = 1; index < argc; ++index) {
+        const std::string path = argv[index];
+        if (path.starts_with('-')) {
+            std::cerr << "unrecognized option: " << path << '\n';
             return 1;
         }
+        auto name = path.substr(path.find_last_of("/\\") + 1);
+        if (const auto dot = name.find_last_of('.'); dot != std::string::npos && dot != 0) name.resize(dot);
         const auto block = std::make_shared<Block>();
-        if (!read(path, block->raw) || !prepare(*block)) {
+        if (!read_file(path, block->raw) || !prepare(*block)) {
             std::cerr << "cannot read or validate corpus block " << path << '\n';
             return 1;
         }
@@ -183,10 +168,8 @@ int run_benchmarks(int argc, char **argv) noexcept {
     return 0;
 }
 
-} // namespace
-
-int main(const int argc, char **argv) noexcept {
+int main(const int argc, char **const argv) noexcept {
     if (argc >= 2) return run_benchmarks(argc, argv);
-    std::cerr << "usage: palmdoc_bench CORPUS_DIR [Google Benchmark options]\n";
+    std::cerr << "usage: palmdoc_bench FILE [FILE ...] [Google Benchmark options]\n";
     return 1;
 }

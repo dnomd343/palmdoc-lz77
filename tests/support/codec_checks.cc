@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <limits>
 #include <vector>
 
@@ -12,7 +13,6 @@ namespace test_support {
 
 using palmdoc::Byte;
 using palmdoc::Input;
-using palmdoc::Error;
 
 static_assert(sizeof(palmdoc::Result) == 8);
 static_assert(!palmdoc::is_error(0));
@@ -21,9 +21,8 @@ static_assert(palmdoc::is_error(UINT64_MAX - 255));
 static_assert(palmdoc::is_error(palmdoc::Error::OutputTooSmall));
 static_assert(palmdoc::is_error(palmdoc::Error::MalformedInput));
 
-static_assert(noexcept(palmdoc::decompress(Input{}, palmdoc::Output{})));
+static_assert(noexcept(palmdoc::decompress(kEmptyInput, kEmptyOutput)));
 
-// Independent cost oracle: enumerate every legal distance and token length.
 std::size_t MinSize(const Input data) {
     std::vector<std::size_t> costs(data.size() + 1);
     for (std::size_t i = data.size(); i-- > 0;) {
@@ -72,6 +71,7 @@ void CheckStream(const Input encoded, const Input expected) {
             const unsigned length = (reference & 7) + 3;
             ASSERT_NE(distance, 0u);
             ASSERT_LE(distance, written) << "reference exceeds decoded history";
+            ASSERT_LE(length, expected.size() - written) << "reference yields too many bytes";
             for (unsigned n = 0; n < length; ++n)
                 ASSERT_NO_FATAL_FAILURE(check_byte(expected[written - distance]));
         }
@@ -80,7 +80,7 @@ void CheckStream(const Input encoded, const Input expected) {
 }
 
 void CheckDecode(const Input encoded, const Input expected, const std::size_t extra_capacity) {
-    const auto capacity = 5 * encoded.size() + extra_capacity;
+    const auto capacity = encoded.size() * 5 + extra_capacity;
     GuardedBuffer storage(capacity);
     const auto output = storage.Output();
     const auto size = palmdoc::decompress(encoded, output);
@@ -88,8 +88,17 @@ void CheckDecode(const Input encoded, const Input expected, const std::size_t ex
     ASSERT_LE(size, output.size());
     ASSERT_EQ(size, expected.size());
     ASSERT_TRUE(std::ranges::equal(expected, output.first(size))) << "decoded bytes differ";
-    ASSERT_TRUE(storage.CheckGuards());
-    if (extra_capacity > 0) ASSERT_TRUE(storage.CheckUnwritten(size));
+    ASSERT_TRUE(storage.CheckUnwritten(size));
+
+    GuardedBuffer checked(std::min(encoded.size() * 5, expected.size() + 9));
+    ASSERT_EQ(palmdoc::decompress<true>(encoded, checked.Output()), expected.size());
+    ASSERT_TRUE(std::ranges::equal(expected, checked.Output().first(expected.size())));
+    ASSERT_TRUE(checked.CheckUnwritten(expected.size()));
+
+    GuardedBuffer unchecked(expected.size());
+    ASSERT_EQ(palmdoc::decompress<false>(encoded, unchecked.Output()), expected.size());
+    ASSERT_TRUE(std::ranges::equal(expected, unchecked.Output()));
+    ASSERT_TRUE(unchecked.CheckGuards());
 }
 
 } // namespace test_support

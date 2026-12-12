@@ -3,6 +3,7 @@ add_executable(palmdoc_test
     support/codec_checks.cc
     compression_test.cc
     encoding_test.cc
+    optimality_test.cc
     regression_test.cc
     decompression_test.cc)
 

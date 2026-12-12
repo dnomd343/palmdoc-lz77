@@ -6,13 +6,17 @@
 
 namespace test_support {
 
-// Independent format oracle, enumerating every legal token and history distance.
+inline constexpr palmdoc::Input kEmptyInput {};
+inline constexpr palmdoc::Output kEmptyOutput {};
+
+// Minimum encoded size, computed independently by enumerating legal tokens and history distances.
 std::size_t MinSize(palmdoc::Input data);
 
-// Wrap assertion helpers in ASSERT_NO_FATAL_FAILURE to propagate fatal failures.
+// Call both assertion helpers below via ASSERT_NO_FATAL_FAILURE to stop the caller on failure.
+// Independently interpret the encoded tokens and compare them with the expected bytes.
 void CheckStream(palmdoc::Input encoded, palmdoc::Input expected);
 
-// With extra capacity, also check that bytes after the decoded output are untouched.
+// Check all output modes and ensure bytes after the decoded output are untouched.
 void CheckDecode(palmdoc::Input encoded, palmdoc::Input expected, std::size_t extra_capacity = 0);
 
 } // namespace test_support

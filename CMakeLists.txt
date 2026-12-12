@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 project(palmdoc_lz77 VERSION 0.1.0 LANGUAGES CXX)
 
 option(PALMDOC_ENABLE_TESTING "Build correctness tests" OFF)
+option(PALMDOC_ENABLE_FUZZING "Build the libFuzzer targets" OFF)
 option(PALMDOC_ENABLE_BENCHMARK "Build performance benchmarks" OFF)
 
 option(PALMDOC_C_FFI "Build the C wrapper library" OFF)
@@ -20,6 +21,10 @@ endif()
 if(PALMDOC_ENABLE_TESTING)
     enable_testing()
     add_subdirectory(tests)
+endif()
+
+if(PALMDOC_ENABLE_FUZZING)
+    add_subdirectory(tests/fuzz)
 endif()
 
 if(PALMDOC_ENABLE_BENCHMARK)

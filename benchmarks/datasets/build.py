@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build all benchmark corpora from local sources and deterministic generators."""
 
+import argparse
 from html import escape
 import json
 from pathlib import Path
@@ -131,8 +132,10 @@ def build_misc(out, group):
 
 
 def main():
-    output = RAW.parent / 'blocks'
-    output.mkdir(exist_ok=True)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', type=Path, default=RAW.parent / 'blocks')
+    output = parser.parse_args().output
+    output.mkdir(parents=True, exist_ok=True)
     build_text(output, '01-chinese', RAW / 'chinese.json')
     build_text(output, '02-english', RAW / 'english.json')
     build_misc(output, '03-misc-data')

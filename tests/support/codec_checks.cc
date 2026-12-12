@@ -16,10 +16,10 @@ using palmdoc::Error;
 
 static_assert(sizeof(palmdoc::Result) == 8);
 static_assert(!palmdoc::is_error(0));
-static_assert(!palmdoc::is_error(palmdoc::kErrorMin - 1));
-static_assert(palmdoc::is_error(palmdoc::kErrorMin));
+static_assert(!palmdoc::is_error(UINT64_MAX - 256));
+static_assert(palmdoc::is_error(UINT64_MAX - 255));
 static_assert(palmdoc::is_error(palmdoc::Error::OutputTooSmall));
-static_assert(palmdoc::is_error(palmdoc::Error::InvalidInput));
+static_assert(palmdoc::is_error(palmdoc::Error::MalformedInput));
 
 static_assert(noexcept(palmdoc::decompress(Input{}, palmdoc::Output{})));
 

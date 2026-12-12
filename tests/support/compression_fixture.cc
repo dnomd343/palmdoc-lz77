@@ -12,7 +12,7 @@ using palmdoc::Input;
 using palmdoc::Level;
 using palmdoc::Error;
 
-static_assert(noexcept(palmdoc::compress(std::declval<palmdoc::Compressor &>(), Input{}, palmdoc::Output{})));
+static_assert(noexcept(std::declval<Compressor &>().compress(Input{}, palmdoc::Output{}, Level::Best)));
 
 void CompressionFixture::CheckCompress(const Input input, const Optimality optimality) {
     const auto minimum = optimality == Optimality::None ? 0 : MinSize(input);
@@ -22,7 +22,7 @@ void CompressionFixture::CheckCompress(const Input input, const Optimality optim
         const auto capacity = 2 * input.size();
         GuardedBuffer buffer(capacity);
         const auto output = buffer.Output();
-        const auto size = palmdoc::compress(ctx, input, output, level);
+        const auto size = ctx.compress(input, output, level);
         ASSERT_FALSE(palmdoc::is_error(size));
         ASSERT_LE(size, output.size());
         const Input encoded = output.first(size);

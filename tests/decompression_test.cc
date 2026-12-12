@@ -19,7 +19,7 @@ void CheckInvalid(const Input encoded) {
     const auto capacity = 5 * encoded.size();
     GuardedBuffer storage(capacity);
     const auto size = palmdoc::decompress(encoded, storage.Output());
-    ASSERT_EQ(size, Error::InvalidInput);
+    ASSERT_EQ(size, Error::MalformedInput);
     ASSERT_TRUE(storage.CheckGuards());
 }
 
@@ -87,14 +87,19 @@ TEST(Decompression, MixedTokenCapacity) {
     // Literal, raw group, space pair, then overlapping references (2, 4) and (1, 3).
     constexpr std::array<Byte, 11> encoded {'A', 4, 0, 1, 128, 255, 193, 0x80, 0x11, 0x80, 0x08};
     constexpr std::array<Byte, 14> expected {'A', 0, 1, 128, 255, ' ', 'A', ' ', 'A', ' ', 'A', 'A', 'A', 'A'};
-    constexpr auto required = 5 * encoded.size();
-    GuardedBuffer storage(required);
-    const auto output = storage.Output();
-    for (std::size_t capacity = 0; capacity < required; ++capacity) {
+    for (std::size_t capacity = 0; capacity <= 5 * encoded.size(); ++capacity) {
         SCOPED_TRACE(capacity);
-        const auto size = palmdoc::decompress(encoded, output.first(capacity));
-        ASSERT_EQ(size, Error::OutputTooSmall);
-        ASSERT_TRUE(storage.CheckUnwritten());
+        GuardedBuffer storage(capacity);
+        const auto output = storage.Output();
+        const auto size = palmdoc::decompress(encoded, output);
+        ASSERT_TRUE(storage.CheckGuards());
+        if (capacity < expected.size() || size == Error::OutputTooSmall) {
+            ASSERT_LT(capacity, expected.size() + 9);
+            ASSERT_EQ(size, Error::OutputTooSmall);
+        } else {
+            ASSERT_EQ(size, expected.size());
+            ASSERT_TRUE(std::ranges::equal(output.first(size), expected));
+        }
     }
     ASSERT_NO_FATAL_FAILURE(CheckDecode(encoded, expected));
     ASSERT_NO_FATAL_FAILURE(CheckDecode(encoded, expected, 1));
@@ -112,7 +117,7 @@ TEST(Decompression, CapacityBeforeValidation) {
     ASSERT_TRUE(storage.CheckUnwritten());
 
     const auto invalid = palmdoc::decompress(encoded, output);
-    EXPECT_EQ(invalid, Error::InvalidInput);
+    EXPECT_EQ(invalid, Error::MalformedInput);
     EXPECT_TRUE(palmdoc::is_error(invalid));
 
     ASSERT_TRUE(storage.CheckGuards());

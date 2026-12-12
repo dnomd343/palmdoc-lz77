@@ -25,26 +25,17 @@ constexpr std::array<Byte, 15> kMixedInput {
     'a', 'a', ' ', 'c', ' ', ' ', ' ', 'c', ' ', ' ', 'c', ' ', ' ', 'c', 'a',
 };
 
-TEST_F(Compression, DefaultOptions) {
+TEST_F(Compression, BestCapacityChecks) {
+    palmdoc::BestCompressor best;
     std::array<Byte, 2 * kMixedInput.size()> expected {};
-    std::array<Byte, 2 * kMixedInput.size()> member {};
-    std::array<Byte, 2 * kMixedInput.size()> wrapper {};
-    const auto explicit_result = ctx.compress(kMixedInput, expected, Level::Best);
-    const auto member_result = ctx.compress(kMixedInput, member);
-    const auto wrapper_result = palmdoc::compress(ctx, kMixedInput, wrapper);
-    ASSERT_FALSE(palmdoc::is_error(explicit_result));
-    ASSERT_FALSE(palmdoc::is_error(member_result));
-    ASSERT_FALSE(palmdoc::is_error(wrapper_result));
-    ASSERT_LE(explicit_result, expected.size());
-    ASSERT_LE(member_result, member.size());
-    ASSERT_LE(wrapper_result, wrapper.size());
-    ASSERT_EQ(member_result, explicit_result);
-    ASSERT_EQ(wrapper_result, explicit_result);
-    const auto output = std::span{expected}.first(explicit_result);
-    EXPECT_TRUE(std::ranges::equal(std::span{member}.first(member_result), output));
-    EXPECT_TRUE(std::ranges::equal(std::span{wrapper}.first(wrapper_result), output));
+    std::array<Byte, 2 * kMixedInput.size()> actual {};
+    const auto size = best.compress<true>(kMixedInput, expected);
+    ASSERT_FALSE(palmdoc::is_error(size));
+    ASSERT_LE(size, expected.size());
+    ASSERT_EQ(best.compress(kMixedInput, actual), size);
+    EXPECT_TRUE(std::ranges::equal(std::span{actual}.first(size), std::span{expected}.first(size)));
 
-    const auto too_small = palmdoc::compress(ctx, kMixedInput, {});
+    const auto too_small = best.compress(kMixedInput, {});
     EXPECT_EQ(too_small, Error::OutputTooSmall);
     EXPECT_TRUE(palmdoc::is_error(too_small));
 }
@@ -82,7 +73,7 @@ TEST_F(Compression, ContextReuseAcrossModes) {
     std::vector<Byte> baseline(2 * input.size());
     for (const auto level : kLevels) {
         SCOPED_TRACE(testing::Message() << "level=" << static_cast<unsigned>(level));
-        palmdoc::Compressor fresh;
+        test_support::Compressor fresh;
         const auto size = fresh.compress(input, baseline, level);
         ASSERT_FALSE(palmdoc::is_error(size));
         ASSERT_LE(size, baseline.size());
@@ -106,12 +97,8 @@ TEST_F(Compression, ContextReuseAcrossModes) {
 
 TEST_F(Compression, EmptyInput) {
     ASSERT_NO_FATAL_FAILURE(CheckCompress({}));
-    const auto member = ctx.compress({}, {});
-    ASSERT_FALSE(palmdoc::is_error(member));
-    ASSERT_EQ(member, 0u);
-    const auto compressed = palmdoc::compress(ctx, {}, {});
-    ASSERT_FALSE(palmdoc::is_error(compressed));
-    ASSERT_EQ(compressed, 0);
+    for (const auto level : kLevels)
+        ASSERT_EQ(ctx.compress({}, {}, level), 0u);
 }
 
 TEST_F(Compression, OutputCapacity) {

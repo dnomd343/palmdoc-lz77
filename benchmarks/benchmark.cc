@@ -43,10 +43,26 @@ bool read(const std::filesystem::path &path, Bytes &bytes) noexcept {
     return static_cast<bool>(input.read(reinterpret_cast<char *>(bytes.data()), size));
 }
 
+struct Compressor {
+    std::unique_ptr<palmdoc::FastCompressor> fast;
+    std::unique_ptr<palmdoc::BalancedCompressor> balanced;
+    std::unique_ptr<palmdoc::BestCompressor> best;
+
+    palmdoc::Result compress(palmdoc::Input input, palmdoc::Output output, palmdoc::Level level) noexcept {
+        const auto run = [&]<typename T>(std::unique_ptr<T> &ctx) {
+            if (!ctx) ctx = std::make_unique<T>();
+            return ctx->compress(input, output);
+        };
+        if (level == palmdoc::Level::Fast) return run(fast);
+        if (level == palmdoc::Level::Balanced) return run(balanced);
+        return run(best);
+    }
+};
+
 template <bool Decode>
 void measure(benchmark::State &state, const palmdoc::Input input, const std::size_t raw_size,
              const palmdoc::Level level, const std::size_t expected_size) noexcept {
-    palmdoc::Compressor ctx;
+    Compressor ctx;
     const auto capacity = output_capacity(input.size(), Decode);
     const auto storage = std::make_unique_for_overwrite<palmdoc::Byte[]>(capacity);
     const palmdoc::Output output {storage.get(), capacity};
@@ -54,7 +70,7 @@ void measure(benchmark::State &state, const palmdoc::Input input, const std::siz
         if constexpr (Decode)
             return palmdoc::decompress(input, output);
         else
-            return palmdoc::compress(ctx, input, output, level);
+            return ctx.compress(input, output, level);
     };
 
     // Allocate reusable codec workspace before the timed loop.
@@ -78,13 +94,12 @@ bool prepare(Block &block) {
     Bytes packed(output_capacity(block.raw.size(), false));
     Bytes repeated(packed.size());
     Bytes restored;
-    palmdoc::Compressor first;
-    palmdoc::Compressor second;
 
     for (std::size_t index = 0; index < kCompressionModes.size(); ++index) {
         const auto level = kCompressionModes[index].second;
-        const auto result = palmdoc::compress(first, block.raw, packed, level);
-        const auto repeat = palmdoc::compress(second, block.raw, repeated, level);
+        Compressor first, second;
+        const auto result = first.compress(block.raw, packed, level);
+        const auto repeat = second.compress(block.raw, repeated, level);
         if (palmdoc::is_error(result) || palmdoc::is_error(repeat) || result != repeat) return false;
 
         const auto stream = palmdoc::Input{packed}.first(result);

@@ -33,7 +33,7 @@ inline palmdoc_result compress(palmdoc_cctx *context, const void *input, std::si
     if (size == 0) return 0;
     if (capacity == 0) return PALMDOC_ERROR_OUTPUT_TOO_SMALL;
     return context->value.compress({static_cast<const unsigned char *>(input), size},
-                                   {static_cast<unsigned char *>(output), capacity}, level, palmdoc::Index::Chain);
+                                   {static_cast<unsigned char *>(output), capacity}, level);
 }
 
 } // namespace

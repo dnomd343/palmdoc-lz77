@@ -7,7 +7,6 @@
 
 namespace test_support {
 
-inline constexpr std::array kIndexes {palmdoc::Index::Chain, palmdoc::Index::Grouped};
 inline constexpr std::array kLevels {palmdoc::Level::Fast, palmdoc::Level::Balanced, palmdoc::Level::Best};
 
 class CompressionFixture : public testing::Test {

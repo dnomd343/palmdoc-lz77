@@ -16,42 +16,37 @@ static_assert(noexcept(palmdoc::compress(std::declval<palmdoc::Compressor &>(), 
 
 void CompressionFixture::CheckCompress(const Input input, const Optimality optimality) {
     const auto minimum = optimality == Optimality::None ? 0 : MinSize(input);
-    for (const auto index : kIndexes) {
-        for (const auto level : kLevels) {
-            SCOPED_TRACE(testing::Message() << "index=" << static_cast<unsigned>(index) << ", level="
-                                            << static_cast<unsigned>(level) << ", input bytes=" << input.size());
-            const auto capacity = 2 * input.size();
-            GuardedBuffer buffer(capacity);
-            const auto output = buffer.Output();
-            const auto size = palmdoc::compress(ctx, input, output, level, index);
-            ASSERT_FALSE(palmdoc::is_error(size));
-            ASSERT_LE(size, output.size());
-            const Input encoded = output.first(size);
-            ASSERT_TRUE(buffer.CheckGuards());
-            ASSERT_NO_FATAL_FAILURE(CheckStream(encoded, input));
-            ASSERT_NO_FATAL_FAILURE(CheckDecode(encoded, input));
+    for (const auto level : kLevels) {
+        SCOPED_TRACE(testing::Message() << "level="
+                                        << static_cast<unsigned>(level) << ", input bytes=" << input.size());
+        const auto capacity = 2 * input.size();
+        GuardedBuffer buffer(capacity);
+        const auto output = buffer.Output();
+        const auto size = palmdoc::compress(ctx, input, output, level);
+        ASSERT_FALSE(palmdoc::is_error(size));
+        ASSERT_LE(size, output.size());
+        const Input encoded = output.first(size);
+        ASSERT_TRUE(buffer.CheckGuards());
+        ASSERT_NO_FATAL_FAILURE(CheckStream(encoded, input));
+        ASSERT_NO_FATAL_FAILURE(CheckDecode(encoded, input));
 
-            if (level == Level::Best && optimality == Optimality::Optimal)
-                ASSERT_EQ(size, minimum) << "not minimum size";
-        }
+        if (level == Level::Best && optimality == Optimality::Optimal)
+            ASSERT_EQ(size, minimum) << "not minimum size";
     }
 }
 
 // Exact byte checks are reserved for inputs with a deliberately specified encoding.
 void CompressionFixture::CheckEncoding(const Input input, const Input expected) {
-    for (const auto index : kIndexes) {
-        for (const auto level : kLevels) {
-            SCOPED_TRACE(testing::Message()
-                         << "index=" << static_cast<unsigned>(index) << ", level=" << static_cast<unsigned>(level));
-            GuardedBuffer buffer(2 * input.size());
-            const auto output = buffer.Output();
-            const auto size = ctx.compress(input, output, level, index);
-            ASSERT_FALSE(palmdoc::is_error(size));
-            ASSERT_LE(size, output.size());
-            ASSERT_EQ(size, expected.size());
-            ASSERT_TRUE(std::ranges::equal(output.first(size), expected));
-            ASSERT_TRUE(buffer.CheckGuards());
-        }
+    for (const auto level : kLevels) {
+        SCOPED_TRACE(testing::Message() << "level=" << static_cast<unsigned>(level));
+        GuardedBuffer buffer(2 * input.size());
+        const auto output = buffer.Output();
+        const auto size = ctx.compress(input, output, level);
+        ASSERT_FALSE(palmdoc::is_error(size));
+        ASSERT_LE(size, output.size());
+        ASSERT_EQ(size, expected.size());
+        ASSERT_TRUE(std::ranges::equal(output.first(size), expected));
+        ASSERT_TRUE(buffer.CheckGuards());
     }
 }
 

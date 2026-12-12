@@ -29,12 +29,6 @@ enum class Level {
     Best,     ///< Full match search and dynamic programming for minimum encoded size.
 };
 
-/// History lookup strategy, independent of the compression level.
-enum class Index {
-    Chain,   ///< Hash buckets with linked candidate positions.
-    Grouped, ///< Grouped full-key hash table with a position chain for each key.
-};
-
 /// Successful byte count, or an error in the highest 256 values. Zero is success.
 /// Output buffers must have capacity below kErrorMin. Check is_error() before using a count.
 using Result = std::uint64_t;
@@ -64,14 +58,10 @@ static_assert(std::bit_width(kMaxDistance) + kLengthBits == 14);
 class Compressor {
     static constexpr std::uint32_t kNil = std::numeric_limits<std::uint32_t>::max();
 
-    static constexpr std::size_t kGroupWidth = 16;
-    static constexpr Byte kEmptyControl = 0x80;
     static constexpr unsigned kFastSearchBudget = 5;
     static constexpr unsigned kSearchBudget = 16;
     static constexpr std::size_t kCostWindow = std::bit_ceil(std::size_t{kMaxMatchLength + 1});
 
-    static_assert(std::has_single_bit(kGroupWidth));
-    static_assert(kGroupWidth == 16); // SIMD control scans load exactly 16 bytes.
     static_assert(kMaxRawLength == 8 && kMaxMatchLength == 10 &&
                   kMinMatchLength == 3); // SIMD DP lanes encode the PalmDOC limits.
     static_assert(kMaxMatchLength <= 0x0f && kMaxRawLength <= 0x0f);
@@ -123,13 +113,6 @@ class Compressor {
 
     std::vector<StoredMatch> matches_;
     std::vector<Byte> choices_;
-    // Grouped hash index: 16-byte control groups, full keys, and per-key position chains.
-    // Control bytes hold 7-bit hashtags or 0x80 for empty slots. Each call resets the active groups.
-    // At least twice as many slots as input bytes keep empty slots available without deletions.
-    std::vector<Byte> controls_;
-    std::vector<std::uint32_t> keys_;
-    std::vector<std::uint32_t> group_heads_;
-    std::size_t mask_ = 0;
 
     static constexpr std::uint32_t key(const Byte *p) noexcept {
         return static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) |
@@ -140,48 +123,9 @@ class Compressor {
         return k * UINT32_C(2654435761);
     }
 
-    static unsigned first_equal(const Byte *p, const Byte value) noexcept {
-#if defined(__ARM_NEON)
-        const auto equal = vceqq_u8(vld1q_u8(p), vdupq_n_u8(value));
-        const uint8x16_t lanes = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
-        return vminvq_u8(vbslq_u8(equal, lanes, vdupq_n_u8(16)));
-#elif defined(__SSE2__)
-        const auto bits = static_cast<unsigned>(_mm_movemask_epi8(_mm_cmpeq_epi8(
-            _mm_loadu_si128(reinterpret_cast<const __m128i *>(p)), _mm_set1_epi8(static_cast<char>(value)))));
-        return bits ? static_cast<unsigned>(std::countr_zero(bits)) : kGroupWidth;
-#else
-        for (unsigned i = 0; i < kGroupWidth; ++i) {
-            if (p[i] == value) return i;
-        }
-        return kGroupWidth;
-#endif
-    }
-
-    template <Index I>
     std::uint32_t &head(const std::uint32_t k) noexcept {
         const auto h = hash(k);
-        if constexpr (I == Index::Chain) {
-            return heads_[h >> 20];
-        }
-        const Byte tag = static_cast<Byte>(h >> 25);
-        std::size_t group = (h & mask_) & ~(kGroupWidth - 1);
-        for (;;) {
-            unsigned lane = first_equal(controls_.data() + group, tag);
-            for (; lane < kGroupWidth; ++lane) {
-                if (const auto slot = group + lane; controls_[slot] == tag && keys_[slot] == k) {
-                    return group_heads_[slot];
-                }
-            }
-            lane = first_equal(controls_.data() + group, kEmptyControl);
-            if (lane < kGroupWidth) {
-                const auto slot = group + lane;
-                controls_[slot] = tag;
-                keys_[slot] = k;
-                group_heads_[slot] = kNil;
-                return group_heads_[slot];
-            }
-            group = (group + kGroupWidth) & mask_;
-        }
+        return heads_[h >> 20];
     }
 
     // Keep constructed elements so smaller calls do not shrink or reinitialize the workspace.
@@ -190,30 +134,18 @@ class Compressor {
         if (storage.size() < size) storage.resize(size);
     }
 
-    void prepare(const std::size_t n, const Index index, const Level level) noexcept {
-        if (index != Index::Chain) {
-            const auto capacity = std::bit_ceil(std::max(kGroupWidth, 2 * n));
-            const auto workspace_size = std::max<std::size_t>(8192, capacity);
-            grow(controls_, workspace_size);
-            grow(keys_, workspace_size);
-            grow(group_heads_, workspace_size);
-            mask_ = capacity - 1;
-        }
+    void prepare(const std::size_t n, const Level level) noexcept {
         if (level != Level::Fast && level != Level::Balanced) {
             const auto workspace_size = std::max<std::size_t>(4096, n);
             grow(matches_, workspace_size);
             grow(choices_, workspace_size);
         }
-        if (index == Index::Chain)
-            heads_.fill(kNil);
-        else
-            std::ranges::fill(std::span{controls_.data(), mask_ + 1}, kEmptyControl);
+        heads_.fill(kNil);
     }
 
-    template <Index I>
     void insert(const Input data, const std::size_t pos) noexcept {
         if (pos + kMinMatchLength > data.size()) return;
-        auto &h = head<I>(key(data.data() + pos));
+        auto &h = head(key(data.data() + pos));
         previous_[pos & kMaxDistance] = h;
         h = static_cast<std::uint32_t>(pos);
     }
@@ -243,7 +175,7 @@ class Compressor {
         return length;
     }
 
-    template <Index I, bool SkipCollisions = false>
+    template <bool SkipCollisions = false>
 #if defined(__GNUC__) || defined(__clang__)
     [[gnu::always_inline]]
 #endif
@@ -252,7 +184,7 @@ class Compressor {
         Match best {};
         if (pos + kMinMatchLength > data.size()) return best;
         const auto k = key(data.data() + pos);
-        auto &h = head<I>(k);
+        auto &h = head(k);
         auto candidate = h;
         previous_[pos & kMaxDistance] = candidate;
         h = static_cast<std::uint32_t>(pos);
@@ -354,7 +286,6 @@ class Compressor {
         *out++ = static_cast<Byte>(code);
     }
 
-    template <Index I>
     void insert_range(const Input data, std::size_t begin, const std::size_t end) noexcept {
         if constexpr (std::endian::native == std::endian::little) {
             // Batch the bounds check and load overlapping keys in one word each.
@@ -362,7 +293,7 @@ class Compressor {
                 for (; begin < end; ++begin) {
                     std::uint32_t word;
                     std::memcpy(&word, data.data() + begin, sizeof(word));
-                    auto &h = head<I>(word & UINT32_C(0xffffff));
+                    auto &h = head(word & UINT32_C(0xffffff));
                     previous_[begin & kMaxDistance] = h;
                     h = static_cast<std::uint32_t>(begin);
                 }
@@ -370,18 +301,17 @@ class Compressor {
             }
         }
         for (; begin < end; ++begin) {
-            insert<I>(data, begin);
+            insert(data, begin);
         }
     }
 
-    template <Index I>
     Result fast(const Input data, const Output output) noexcept {
         Byte *out = output.data();
         const Byte *const end = out + output.size();
         std::size_t i = 0;
         while (i < data.size()) {
             const auto start = i;
-            if (const auto match = find_insert<I>(data, i, kFastSearchBudget); match.length >= kMinMatchLength) {
+            if (const auto match = find_insert(data, i, kFastSearchBudget); match.length >= kMinMatchLength) {
                 if (end - out < 2) return Error::OutputTooSmall;
                 reference(out, match.length, match.distance);
                 i += match.length;
@@ -396,11 +326,11 @@ class Compressor {
                 i = start + raw_length<true>(data.subspan(start));
                 Match tail {};
                 if (i - start > kMinMatchLength) {
-                    insert_range<I>(data, start + 1, i - kMinMatchLength);
-                    tail = find_insert<I>(data, i - kMinMatchLength, kFastSearchBudget, kMinMatchLength);
-                    insert_range<I>(data, i - 2, i);
+                    insert_range(data, start + 1, i - kMinMatchLength);
+                    tail = find_insert(data, i - kMinMatchLength, kFastSearchBudget, kMinMatchLength);
+                    insert_range(data, i - 2, i);
                 } else {
-                    insert_range<I>(data, start + 1, i);
+                    insert_range(data, start + 1, i);
                 }
                 // Replacing a 3-byte suffix with a 2-byte reference saves one byte
                 // without changing where the raw run ends.
@@ -412,19 +342,18 @@ class Compressor {
                 if (tail.length) reference(out, kMinMatchLength, tail.distance);
                 continue;
             }
-            if (i > start + 1) insert_range<I>(data, std::max(start + 1, i - 2), i);
+            if (i > start + 1) insert_range(data, std::max(start + 1, i - 2), i);
         }
         return static_cast<Result>(out - output.data());
     }
 
-    template <Index I>
     Result balanced(const Input data, const Output output) noexcept {
         Byte *out = output.data();
         const Byte *const end = out + output.size();
         std::size_t i = 0;
         while (i < data.size()) {
             const auto start = i;
-            if (const auto match = find_insert<I, true>(data, i, kSearchBudget); match.length >= kMinMatchLength) {
+            if (const auto match = find_insert<true>(data, i, kSearchBudget); match.length >= kMinMatchLength) {
                 if (end - out < 2) return Error::OutputTooSmall;
                 reference(out, match.length, match.distance);
                 i += match.length;
@@ -445,7 +374,7 @@ class Compressor {
                 for (auto pos = start + 1; pos < i; ++pos) {
                     const auto prefix = static_cast<unsigned>(pos - start), remaining = static_cast<unsigned>(i - pos);
                     if (remaining >= kMinMatchLength) {
-                        const auto m = find_insert<I, true>(data, pos, kSearchBudget, remaining);
+                        const auto m = find_insert<true>(data, pos, kSearchBudget, remaining);
                         if (m.length >= kMinMatchLength) {
                             const unsigned suffix = remaining - m.length;
                             if (const unsigned cost = prefix + 1 + 2 + (suffix ? suffix + 1 : 0); cost < best_cost) {
@@ -455,7 +384,7 @@ class Compressor {
                             }
                         }
                     } else {
-                        insert<I>(data, pos);
+                        insert(data, pos);
                     }
                 }
                 if (static_cast<std::size_t>(end - out) < best_cost)
@@ -472,17 +401,16 @@ class Compressor {
                 continue; // Raw-run positions were already indexed above.
             }
             for (auto pos = start + 1; pos < i; ++pos) {
-                insert<I>(data, pos);
+                insert(data, pos);
             }
         }
         return static_cast<Result>(out - output.data());
     }
 
-    template <Index I>
     Result optimal(const Input data, const Output output) noexcept {
         const auto n = data.size();
         for (std::size_t i = 0; i < n; ++i) {
-            matches_[i] = StoredMatch{find_insert<I>(data, i, kNil)};
+            matches_[i] = StoredMatch{find_insert(data, i, kNil)};
         }
         // Only the next ten costs are needed. Mirror the ring for contiguous SIMD loads across its end.
         std::array<std::uint32_t, 2 * kCostWindow> costs {};
@@ -561,15 +489,14 @@ class Compressor {
         return static_cast<Result>(out - output.data());
     }
 
-    template <Index I>
     Result compress_level(const Input data, const Output output, const Level level) noexcept {
         if (level == Level::Fast) {
-            return fast<I>(data, output);
+            return fast(data, output);
         }
         if (level == Level::Balanced) {
-            return balanced<I>(data, output);
+            return balanced(data, output);
         }
-        return optimal<I>(data, output);
+        return optimal(data, output);
     }
 
 public:
@@ -578,12 +505,11 @@ public:
     /// Input size must not exceed (UINT32_MAX / 2 - 16) / 2; allocation failure terminates the process.
     /// Each concurrent caller needs its own Compressor and output storage.
     [[nodiscard]] Result compress(const Input data, const Output output,
-                                  const Level level = Level::Best, const Index index = Index::Chain) noexcept {
+                                  const Level level = Level::Best) noexcept {
         if (data.empty()) return {};
         if (output.empty()) return Error::OutputTooSmall;
-        prepare(data.size(), index, level);
-        return index == Index::Chain ? compress_level<Index::Chain>(data, output, level)
-                                     : compress_level<Index::Grouped>(data, output, level);
+        prepare(data.size(), level);
+        return compress_level(data, output, level);
     }
 };
 
@@ -625,8 +551,8 @@ using Compressor = impl::Compressor;
 
 /// Compress using a reusable context; requirements are the same as Compressor::compress().
 [[nodiscard]] inline Result compress(Compressor &ctx, const Input data, const Output output,
-                                     const Level level = Level::Best, const Index index = Index::Chain) noexcept {
-    return ctx.compress(data, output, level, index);
+                                     const Level level = Level::Best) noexcept {
+    return ctx.compress(data, output, level);
 }
 
 #if defined(__has_cpp_attribute)

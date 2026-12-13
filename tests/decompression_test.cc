@@ -30,11 +30,11 @@ constexpr std::array kDecoders {
     palmdoc::decompress<false>,
 };
 
-void CheckInvalid(const Input encoded) {
+void CheckInvalid(const Input encoded, const Error expected) {
     for (std::size_t mode = 0; mode < kDecoders.size(); ++mode) {
         SCOPED_TRACE(testing::Message() << "decode mode=" << mode);
         GuardedBuffer storage(encoded.size() * 5);
-        ASSERT_EQ(kDecoders[mode](encoded, storage.Output()), Error::MalformedInput);
+        ASSERT_EQ(kDecoders[mode](encoded, storage.Output()), expected);
         ASSERT_TRUE(storage.CheckGuards());
     }
 }
@@ -249,8 +249,8 @@ TEST(Decompression, BelowWorstCaseCapacity) {
 TEST(Decompression, RejectsZeroDistance) {
     for (unsigned length = 0; length < 8; ++length) {
         const std::array<Byte, 3> encoded {'A', 0x80, static_cast<Byte>(length)};
-        ASSERT_NO_FATAL_FAILURE(CheckInvalid(encoded));
-        ASSERT_NO_FATAL_FAILURE(CheckInvalid(std::span(encoded).subspan(1)));
+        ASSERT_NO_FATAL_FAILURE(CheckInvalid(encoded, Error::InvalidDistance));
+        ASSERT_NO_FATAL_FAILURE(CheckInvalid(std::span(encoded).subspan(1), Error::InvalidDistance));
     }
 }
 
@@ -260,14 +260,14 @@ TEST(Decompression, RejectsTruncatedTokens) {
             std::vector<Byte> encoded {'A', 0xc2, static_cast<Byte>(length)};
             encoded.insert(encoded.end(), available, 128);
             SCOPED_TRACE(testing::Message() << "raw length=" << length << ", available=" << available);
-            ASSERT_NO_FATAL_FAILURE(CheckInvalid(encoded));
-            ASSERT_NO_FATAL_FAILURE(CheckInvalid(std::span(encoded).subspan(2)));
+            ASSERT_NO_FATAL_FAILURE(CheckInvalid(encoded, Error::TruncatedLiteralRun));
+            ASSERT_NO_FATAL_FAILURE(CheckInvalid(std::span(encoded).subspan(2), Error::TruncatedLiteralRun));
         }
     }
     for (unsigned lead = 128; lead <= 191; ++lead) {
         const std::array<Byte, 3> encoded {'A', 0xc2, static_cast<Byte>(lead)};
-        ASSERT_NO_FATAL_FAILURE(CheckInvalid(encoded));
-        ASSERT_NO_FATAL_FAILURE(CheckInvalid(std::span(encoded).subspan(2)));
+        ASSERT_NO_FATAL_FAILURE(CheckInvalid(encoded, Error::TruncatedReference));
+        ASSERT_NO_FATAL_FAILURE(CheckInvalid(std::span(encoded).subspan(2), Error::TruncatedReference));
     }
 }
 
@@ -278,7 +278,7 @@ TEST(Decompression, RejectsMissingHistory) {
             SCOPED_TRACE(testing::Message() << "distance=" << distance << ", length=" << length);
             encoded.resize(distance - 1);
             AppendReference(encoded, distance, length);
-            ASSERT_NO_FATAL_FAILURE(CheckInvalid(encoded));
+            ASSERT_NO_FATAL_FAILURE(CheckInvalid(encoded, Error::InvalidDistance));
         }
     }
 }
@@ -290,11 +290,11 @@ TEST(Decompression, MalformedInputWithShortOutput) {
         for (std::size_t capacity = 0; capacity < encoded.size() * 5; ++capacity) {
             GuardedBuffer storage(capacity);
             const auto result = kDecoders[mode](encoded, storage.Output());
-            ASSERT_TRUE(result == Error::OutputTooSmall || result == Error::MalformedInput);
+            ASSERT_TRUE(result == Error::OutputTooSmall || result == Error::TruncatedReference);
             ASSERT_TRUE(storage.CheckGuards());
         }
     }
-    ASSERT_NO_FATAL_FAILURE(CheckInvalid(encoded));
+    ASSERT_NO_FATAL_FAILURE(CheckInvalid(encoded, Error::TruncatedReference));
 }
 
 } // namespace

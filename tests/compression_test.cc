@@ -29,12 +29,12 @@ using test_support::RandomBytes;
 
 using Compression = test_support::CompressionFixture;
 
-template <std::size_t HashSlots, unsigned SearchBudget, bool SearchRawRuns>
+template <unsigned HashBits, unsigned MaxChainVisits, bool ProbeRawInterior>
 void CheckGreedyParameters(const Input input) {
-    SCOPED_TRACE(testing::Message() << "hash slots=" << HashSlots << ", search budget=" << SearchBudget
-                                    << ", search raw runs=" << SearchRawRuns);
-    palmdoc::impl::GreedyCompressor<HashSlots, SearchBudget, SearchRawRuns> context;
-    static_assert(sizeof(context) == HashSlots * 4 + 8192);
+    SCOPED_TRACE(testing::Message() << "hash bits=" << HashBits << ", chain visits=" << MaxChainVisits
+                                    << ", probe raw interior=" << ProbeRawInterior);
+    palmdoc::impl::GreedyCompressor<HashBits, MaxChainVisits, ProbeRawInterior> context;
+    static_assert(sizeof(context) == (1u << HashBits) * 4 + 8192);
     std::vector<Byte> output(input.size() * 2);
     const auto size = context.compress(input, output);
     ASSERT_FALSE(palmdoc::is_error(size));
@@ -58,6 +58,7 @@ void CheckOutputModes(const char *name, const unsigned bound_divisor) {
             SCOPED_TRACE(testing::Message() << "length=" << size << ", alphabet=" << alphabet);
             const auto input = RandomBytes(rng, size, alphabet);
             const auto bound = size + size / bound_divisor + (size % bound_divisor != 0);
+            ASSERT_EQ(Context::compress_bound(size), bound);
             std::vector<Byte> checked(bound);
             const auto length = context.template compress<true>(input, checked);
             ASSERT_FALSE(palmdoc::is_error(length));
@@ -74,10 +75,12 @@ void CheckOutputModes(const char *name, const unsigned bound_divisor) {
             ASSERT_TRUE(std::ranges::equal(exact.Output(), checked_stream));
             ASSERT_TRUE(exact.CheckGuards());
 
-            std::vector<Byte> unchecked(length);
-            ASSERT_EQ(context.template compress<false>(input, unchecked), length);
-            ASSERT_TRUE(std::ranges::equal(unchecked, checked_stream));
-            ASSERT_NO_FATAL_FAILURE(CheckDecode(unchecked, input));
+            GuardedBuffer unchecked(bound);
+            ASSERT_EQ(context.template compress<false>(input, unchecked.Output()), length);
+            const auto unchecked_stream = unchecked.Output().first(length);
+            ASSERT_TRUE(std::ranges::equal(unchecked_stream, checked_stream));
+            ASSERT_TRUE(unchecked.CheckUnwritten(length));
+            ASSERT_NO_FATAL_FAILURE(CheckDecode(unchecked_stream, input));
 
             ASSERT_GT(length, 0u);
             GuardedBuffer short_output(length - 1);
@@ -131,15 +134,15 @@ TEST_F(Compression, InputAlignment) {
 TEST_F(Compression, ConfigurableGreedyParameters) {
     std::mt19937 rng(kRandomSeed);
     const auto input = RandomBytes(rng, 4097, 16);
-    ASSERT_NO_FATAL_FAILURE((CheckGreedyParameters<1, 5, false>(input)));
-    ASSERT_NO_FATAL_FAILURE((CheckGreedyParameters<1, 16, true>(input)));
-    ASSERT_NO_FATAL_FAILURE((CheckGreedyParameters<1024, 5, false>(input)));
-    ASSERT_NO_FATAL_FAILURE((CheckGreedyParameters<1024, 16, true>(input)));
-    ASSERT_NO_FATAL_FAILURE((CheckGreedyParameters<16384, 5, false>(input)));
-    ASSERT_NO_FATAL_FAILURE((CheckGreedyParameters<16384, 16, true>(input)));
-    ASSERT_NO_FATAL_FAILURE((CheckGreedyParameters<1024, 0, false>(input)));
-    ASSERT_NO_FATAL_FAILURE((CheckGreedyParameters<1024, 2, true>(input)));
-    ASSERT_NO_FATAL_FAILURE((CheckGreedyParameters<8192, 32, false>(input)));
+    ASSERT_NO_FATAL_FAILURE((CheckGreedyParameters<0, 5, false>(input)));
+    ASSERT_NO_FATAL_FAILURE((CheckGreedyParameters<0, 16, true>(input)));
+    ASSERT_NO_FATAL_FAILURE((CheckGreedyParameters<10, 5, false>(input)));
+    ASSERT_NO_FATAL_FAILURE((CheckGreedyParameters<10, 16, true>(input)));
+    ASSERT_NO_FATAL_FAILURE((CheckGreedyParameters<14, 5, false>(input)));
+    ASSERT_NO_FATAL_FAILURE((CheckGreedyParameters<14, 16, true>(input)));
+    ASSERT_NO_FATAL_FAILURE((CheckGreedyParameters<10, 0, false>(input)));
+    ASSERT_NO_FATAL_FAILURE((CheckGreedyParameters<10, 2, true>(input)));
+    ASSERT_NO_FATAL_FAILURE((CheckGreedyParameters<13, 32, false>(input)));
 }
 
 TEST_F(Compression, ContextReuse) {

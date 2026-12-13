@@ -11,10 +11,11 @@ constexpr palmdoc::Byte kGuard = 0xa5;
 
 template <typename Compressor>
 void CheckRoundTrip(Compressor &compressor, const palmdoc::Input input, const palmdoc::Output packed) {
-    std::ranges::fill(packed, 0);
-    const auto size = compressor.template compress<false>(input, packed);
-    if (palmdoc::is_error(size) || size > packed.size() || (!input.empty() && size == 0)) std::abort();
-    const auto encoded = palmdoc::Input(packed).first(size);
+    const auto buffer = packed.first(Compressor::compress_bound(input.size()));
+    std::ranges::fill(buffer, 0);
+    const auto size = compressor.template compress<false>(input, buffer);
+    if (palmdoc::is_error(size) || size > buffer.size() || (!input.empty() && size == 0)) std::abort();
+    const auto encoded = palmdoc::Input(buffer).first(size);
 
     const auto capacity = std::min(encoded.size() * 5, input.size() + 9);
     if (capacity < input.size()) std::abort();
@@ -53,7 +54,9 @@ void CheckDecompression(const palmdoc::Input input) {
     std::vector<palmdoc::Byte> output(bound);
     const auto actual = palmdoc::decompress<true>(input, output);
     if (actual != result) std::abort();
-    if (result == palmdoc::Error::MalformedInput) return;
+    if (result == palmdoc::Error::TruncatedLiteralRun || result == palmdoc::Error::TruncatedReference ||
+        result == palmdoc::Error::InvalidDistance)
+        return;
     if (palmdoc::is_error(result) || result > bound) std::abort();
     const auto decoded = palmdoc::Input(expected).first(result);
     if (!std::ranges::equal(decoded, palmdoc::Input(output).first(result))) std::abort();

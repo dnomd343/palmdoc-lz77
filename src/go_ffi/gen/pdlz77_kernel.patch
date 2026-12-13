@@ -1,0 +1,551 @@
+--- palmdoc_lz77.h
++++ palmdoc_lz77.h
+@@ -54,12 +54,25 @@
+ };
+ 
+ /// Test whether `result` is in the reserved error range.
+-[[nodiscard]] constexpr bool is_error(const Result result) noexcept {
++[[nodiscard]] [[gnu::always_inline]] constexpr bool is_error(const Result result) noexcept {
+     return result > UINT64_MAX - 256;
+ }
+ 
+ namespace impl {
+ 
++template <class Heads>
++[[gnu::always_inline]] inline void clear_heads(Heads &heads) noexcept {
++    constexpr std::size_t chunk = 64;
++    static_assert(sizeof(heads) % chunk == 0);
++    auto *bytes = reinterpret_cast<unsigned char *>(heads.data());
++#if defined(__clang__)
++#pragma clang loop unroll(disable)
++#endif
++    for (std::size_t offset = 0; offset < sizeof(heads); offset += chunk)
++        __builtin_memset_inline(bytes + offset, 255, chunk);
++}
++
++
+ // PalmDOC token and sliding-window limits.
+ inline constexpr unsigned kRefLengthBits = 3; // bits for length minus 3
+ inline constexpr unsigned kRefLengthMask = (1u << kRefLengthBits) - 1;
+@@ -78,7 +91,7 @@
+ // Multiplicative hash with a width-specific constant.
+ template <typename T>
+     requires(std::same_as<T, std::uint32_t> || std::same_as<T, std::uint64_t>)
+-[[nodiscard]] constexpr T hash_key(const T k) noexcept {
++[[nodiscard]] [[gnu::always_inline]] constexpr T hash_key(const T k) noexcept {
+     if constexpr (std::same_as<T, std::uint32_t>)
+         return k * UINT32_C(0x9e3779b1);
+     else
+@@ -86,46 +99,46 @@
+ }
+ 
+ // Test whether a byte can be encoded as a literal.
+-[[nodiscard]] constexpr bool is_literal(const Byte c) noexcept {
++[[nodiscard]] [[gnu::always_inline]] constexpr bool is_literal(const Byte c) noexcept {
+     return c == 0 || (c >= 9 && c < 128);
+ }
+ 
+ // Test for a space followed by a byte in 64..127, assuming pos is in bounds.
+-[[nodiscard]] constexpr bool is_space_pair(const Input data, const std::size_t pos) noexcept {
++[[nodiscard]] [[gnu::always_inline]] constexpr bool is_space_pair(const Input data, const std::size_t pos) noexcept {
+     return data[pos] == 32 && pos + 1 < data.size() && data[pos + 1] >= 64 && data[pos + 1] < 128;
+ }
+ 
+ // Emit a length-prefixed run of 1..8 raw bytes, advancing out by bytes.size() + 1.
+-inline void write_raw(Byte *&out, const Input bytes) noexcept {
++[[gnu::always_inline]] inline void write_raw(Byte *&out, const Input bytes) noexcept {
+     *out++ = static_cast<Byte>(bytes.size());
+-    std::memcpy(out, bytes.data(), bytes.size());
++    switch (bytes.size()) { case 1: __builtin_memcpy_inline(out, bytes.data(), 1); break; case 2: __builtin_memcpy_inline(out, bytes.data(), 2); break; case 3: __builtin_memcpy_inline(out, bytes.data(), 3); break; case 4: __builtin_memcpy_inline(out, bytes.data(), 4); break; case 5: __builtin_memcpy_inline(out, bytes.data(), 5); break; case 6: __builtin_memcpy_inline(out, bytes.data(), 6); break; case 7: __builtin_memcpy_inline(out, bytes.data(), 7); break; case 8: __builtin_memcpy_inline(out, bytes.data(), 8); break; }
+     out += bytes.size();
+ }
+ 
+ // Emit length 3..10 and distance 1..2047 into two writable bytes, advancing out.
+-inline void write_reference(Byte *&out, const unsigned length, const unsigned distance) noexcept {
++[[gnu::always_inline]] inline void write_reference(Byte *&out, const unsigned length, const unsigned distance) noexcept {
+     const unsigned code = 0x8000 | (distance << kRefLengthBits) | (length - kMinMatchLength);
+     *out++ = static_cast<Byte>(code >> 8);
+     *out++ = static_cast<Byte>(code);
+ }
+ 
+ // Pack three readable bytes into a 24-bit match key.
+-[[nodiscard]] constexpr std::uint32_t match_key(const Byte *bytes) noexcept {
++[[nodiscard]] [[gnu::always_inline]] constexpr std::uint32_t match_key(const Byte *bytes) noexcept {
+     return static_cast<std::uint32_t>(bytes[0]) | (static_cast<std::uint32_t>(bytes[1]) << 8) |
+            (static_cast<std::uint32_t>(bytes[2]) << 16);
+ }
+ 
+ // Return the common prefix length (0 for <3) given limit >= 3 bytes per input and current_key == match_key(current).
+ template <bool CompareTwoByteTail, bool CheckFullWordFirst = true>
+-[[nodiscard]] unsigned match_length(const Byte *candidate, const Byte *current, const unsigned limit,
++[[nodiscard]] [[gnu::always_inline]] unsigned match_length(const Byte *candidate, const Byte *current, const unsigned limit,
+                                     const std::uint32_t current_key) noexcept {
+     unsigned length = kMinMatchLength;
+     if (std::endian::native != std::endian::little || limit < 8) [[unlikely]] {
+         if (match_key(candidate) != current_key) return 0;
+     } else {
+         std::uint64_t left, right;
+-        std::memcpy(&left, candidate, sizeof(left));
+-        std::memcpy(&right, current, sizeof(right));
++        __builtin_memcpy_inline(&left, candidate, sizeof(left));
++        __builtin_memcpy_inline(&right, current, sizeof(right));
+         const auto diff = left ^ right;
+         if constexpr (CheckFullWordFirst) {
+             if (diff != 0) {
+@@ -139,8 +152,8 @@
+         length = 8;
+         if (CompareTwoByteTail && limit == kMaxMatchLength) {
+             std::uint16_t left_tail, right_tail;
+-            std::memcpy(&left_tail, candidate + 8, sizeof(left_tail));
+-            std::memcpy(&right_tail, current + 8, sizeof(right_tail));
++            __builtin_memcpy_inline(&left_tail, candidate + 8, sizeof(left_tail));
++            __builtin_memcpy_inline(&right_tail, current + 8, sizeof(right_tail));
+             const auto tail_diff = static_cast<std::uint16_t>(left_tail ^ right_tail);
+             return 8 + static_cast<unsigned>(std::countr_zero(tail_diff) / 8);
+         }
+@@ -161,7 +174,7 @@
+     std::array<std::uint32_t, kWindowSize> links_; // absolute predecessor positions
+ 
+     // Head slot of the key's hash bucket.
+-    [[nodiscard]] std::uint32_t &head_for(const std::uint32_t key) noexcept {
++    [[nodiscard]] [[gnu::always_inline]] std::uint32_t &head_for(const std::uint32_t key) noexcept {
+         if constexpr (HashBits == 0)
+             return heads_[0];
+         else
+@@ -169,7 +182,7 @@
+     }
+ 
+     // Index a position when at least three input bytes remain.
+-    void insert(const Input data, const std::size_t pos) noexcept {
++    [[gnu::always_inline]] void insert(const Input data, const std::size_t pos) noexcept {
+         if (pos + kMinMatchLength > data.size()) return;
+         auto &bucket_head = head_for(match_key(data.data() + pos));
+         links_[pos & kMaxDistance] = bucket_head;
+@@ -177,12 +190,12 @@
+     }
+ 
+     // Index positions in [begin, end) with at least three input bytes left.
+-    void insert_range(const Input data, std::size_t begin, const std::size_t end) noexcept {
++    [[gnu::always_inline]] void insert_range(const Input data, std::size_t begin, const std::size_t end) noexcept {
+         if constexpr (std::endian::native == std::endian::little) {
+             if (end + kMinMatchLength <= data.size()) { // last load reaches end + 2
+                 for (; begin < end; ++begin) {
+                     std::uint32_t word {};
+-                    std::memcpy(&word, data.data() + begin, sizeof(word));
++                    __builtin_memcpy_inline(&word, data.data() + begin, sizeof(word));
+                     auto &bucket_head = head_for(word & UINT32_C(0xff'ff'ff));
+                     links_[begin & kMaxDistance] = bucket_head;
+                     bucket_head = static_cast<std::uint32_t>(begin);
+@@ -197,9 +210,9 @@
+ 
+     // Find the longest match up to limit bytes (3..10) within the visit budget, indexing the position.
+ #if defined(__GNUC__) || defined(__clang__)
+-    [[gnu::always_inline]]
++    
+ #endif
+-    [[nodiscard]] Match find_and_insert(const Input data, const std::size_t pos, const unsigned limit) noexcept {
++    [[nodiscard]] [[gnu::always_inline]] Match find_and_insert(const Input data, const std::size_t pos, const unsigned limit) noexcept {
+         if (pos + kMinMatchLength > data.size()) return {};
+         Match best {};
+         const auto current_key = match_key(data.data() + pos);
+@@ -227,7 +240,7 @@
+     }
+ 
+     // Count up to eight leading non-literal bytes, assuming the first byte is a non-literal.
+-    [[nodiscard]] static unsigned raw_prefix_length(const Input data) noexcept {
++    [[nodiscard]] [[gnu::always_inline]] static unsigned raw_prefix_length(const Input data) noexcept {
+         if (data.size() >= kMaxRawLength) {
+             // In signed lanes, literals are zero or greater than 8.
+ #if defined(__aarch64__) && defined(__ARM_NEON)
+@@ -254,9 +267,9 @@
+     // Encode input greedily using cleared hash buckets.
+     template <bool CheckOutput>
+ #if defined(__GNUC__) || defined(__clang__)
+-    [[gnu::noinline, gnu::aligned(64)]]
++    
+ #endif
+-    [[nodiscard]] Result compress_impl(const Input data, const Output output) noexcept {
++    [[nodiscard]] [[gnu::always_inline]] Result compress_impl(const Input data, const Output output) noexcept {
+         Byte *out = output.data();
+         const Byte *end = nullptr;
+         if constexpr (CheckOutput) end = out + output.size();
+@@ -342,7 +355,7 @@
+ 
+     // Clear the hash buckets or return an early compression result.
+     template <bool Check>
+-    [[nodiscard]] std::pair<bool, Result> compress_pre(const Input data, const Output output) noexcept {
++    [[nodiscard]] [[gnu::always_inline]] std::pair<bool, Result> compress_pre(const Input data, const Output output) noexcept {
+         if constexpr (Check) {
+             if (data.empty()) return {false, 0};
+             if (data.size() > max_input_size()) [[unlikely]]
+@@ -350,7 +363,7 @@
+             if (output.empty()) [[unlikely]]
+                 return {false, Error::OutputTooSmall};
+         }
+-        heads_.fill(kInvalidPos);
++        clear_heads(heads_);
+         return {true, 0};
+     }
+ 
+@@ -368,20 +381,20 @@
+     }
+ 
+     /// Upper bound on the compressed size in bytes.
+-    [[nodiscard]] static constexpr std::size_t compress_bound(const std::size_t size) noexcept {
++    [[nodiscard]] [[gnu::always_inline]] static constexpr std::size_t compress_bound(const std::size_t size) noexcept {
+         return size + size / 2 + (size % 2 != 0); // N + ⌈N / 2⌉
+     }
+ 
+     /// Compress into a non-overlapping buffer with exclusive context access, checking sizes when `Check` is true.
+     /// Unchecked calls require an input size N within `max_input_size` and at least `compress_bound(N)` writable bytes.
+     template <bool Check>
+-    [[nodiscard]] Result compress(const Input data, const Output output) noexcept {
++    [[nodiscard]] [[gnu::always_inline]] Result compress(const Input data, const Output output) noexcept {
+         if (const auto [ready, result] = compress_pre<Check>(data, output); !ready) return result;
+         return compress_impl<Check>(data, output);
+     }
+ 
+     /// Compress into a non-overlapping buffer with automatic size checks and exclusive context access.
+-    [[nodiscard]] Result compress(const Input data, const Output output) noexcept {
++    [[nodiscard]] [[gnu::always_inline]] Result compress(const Input data, const Output output) noexcept {
+         if (const auto [ready, result] = compress_pre<true>(data, output); !ready) return result;
+         if (output.size() < compress_bound(data.size())) [[unlikely]]
+             return compress_impl<true>(data, output);
+@@ -410,17 +423,17 @@
+         std::uint16_t code;
+ 
+         // Distance of the match or selected reference.
+-        [[nodiscard]] constexpr unsigned distance() const noexcept {
++        [[nodiscard]] [[gnu::always_inline]] constexpr unsigned distance() const noexcept {
+             return (code >> 4) & 0x7ff;
+         }
+ 
+         // Input length of the match or selected token.
+-        [[nodiscard]] constexpr unsigned length() const noexcept {
++        [[nodiscard]] [[gnu::always_inline]] constexpr unsigned length() const noexcept {
+             return code & 0x0f;
+         }
+ 
+         // Kind of the token chosen during dynamic programming.
+-        [[nodiscard]] constexpr TokenKind kind() const noexcept {
++        [[nodiscard]] [[gnu::always_inline]] constexpr TokenKind kind() const noexcept {
+             if (code & 0x8000) {
+                 return TokenKind::Reference;
+             }
+@@ -437,12 +450,12 @@
+         }
+ 
+         // Pack the match distance and length into an entry.
+-        [[nodiscard]] static constexpr ParseEntry from_match(const Match match) noexcept {
++        [[nodiscard]] [[gnu::always_inline]] static constexpr ParseEntry from_match(const Match match) noexcept {
+             return {static_cast<std::uint16_t>((match.distance << 4) | match.length)};
+         }
+ 
+         // Pack the kind in the high nibble and input length (0..15) in the low nibble.
+-        [[nodiscard]] static constexpr Byte encode_choice(const TokenKind kind, const unsigned length) noexcept {
++        [[nodiscard]] [[gnu::always_inline]] static constexpr Byte encode_choice(const TokenKind kind, const unsigned length) noexcept {
+             return static_cast<Byte>((static_cast<unsigned>(kind) << 4) | length);
+         }
+     };
+@@ -455,7 +468,7 @@
+         std::size_t capacity {};
+ 
+         // Grow to the requested entry count if capacity is insufficient.
+-        [[nodiscard]] bool reserve(const std::size_t required) noexcept {
++        [[nodiscard]] [[gnu::always_inline]] bool reserve(const std::size_t required) noexcept {
+             if (required <= capacity) return true;
+             auto *entries = new (std::nothrow) ParseEntry[required];
+             if (!entries) return false;
+@@ -474,18 +487,18 @@
+     std::array<std::uint32_t, 1u << HashBits> heads_;
+     std::array<std::uint32_t, kWindowSize> links_; // absolute predecessor positions
+     std::array<PrefixIndex, 1u << kRefLengthBits> prefixes_;
+-    EntryBuffer buffer_;
+ 
++
+     // Head slot of the key's hash bucket.
+-    [[nodiscard]] std::uint32_t &head_for(const std::uint32_t key) noexcept {
++    [[nodiscard]] [[gnu::always_inline]] std::uint32_t &head_for(const std::uint32_t key) noexcept {
+         return heads_[hash_key(key) >> (32 - HashBits)];
+     }
+ 
+     // Index the position and search its chain, returning false to retry with prefix indexes.
+ #if defined(__GNUC__) || defined(__clang__)
+-    [[gnu::always_inline]]
++    
+ #endif
+-    [[nodiscard]] bool try_search_chain(const Input data, const std::size_t pos, Match &best,
++    [[nodiscard]] [[gnu::always_inline]] bool try_search_chain(const Input data, const std::size_t pos, Match &best,
+                                         std::uint64_t &chain_visits) noexcept {
+         if (pos + kMinMatchLength > data.size()) return true;
+         const auto current_key = match_key(data.data() + pos);
+@@ -518,12 +531,12 @@
+     // Hash Length readable bytes (3..10) into a prefix-index bucket.
+     template <unsigned Length>
+         requires(Length >= kMinMatchLength && Length <= kMaxMatchLength)
+-    [[nodiscard]] static std::size_t prefix_bucket(const Byte *data) noexcept {
++    [[nodiscard]] [[gnu::always_inline]] static std::size_t prefix_bucket(const Byte *data) noexcept {
+         std::uint64_t prefix = 0;
+-        std::memcpy(&prefix, data, std::min(Length, 8u));
++        __builtin_memcpy_inline(&prefix, data, std::min(Length, 8u));
+         if constexpr (Length > 8) {
+             std::uint16_t tail = 0;
+-            std::memcpy(&tail, data + 8, Length - 8);
++            __builtin_memcpy_inline(&tail, data + 8, Length - 8);
+             prefix ^= hash_key(static_cast<std::uint64_t>(tail));
+         }
+         return hash_key(prefix) >> (64 - PrefixBucketBits);
+@@ -531,7 +544,7 @@
+ 
+     // Index the prefix and skip searches for longer prefixes if no match is found.
+     template <unsigned Length>
+-    void probe_prefix(const Input data, const std::size_t pos, Match &best, bool &search) noexcept {
++    [[gnu::always_inline]] void probe_prefix(const Input data, const std::size_t pos, Match &best, bool &search) noexcept {
+         if (pos + Length > data.size()) return;
+         const auto bucket = prefix_bucket<Length>(data.data() + pos);
+         auto &[heads, steps] = prefixes_[Length - kMinMatchLength];
+@@ -544,7 +557,18 @@
+         while (candidate != kInvalidPos) {
+             const auto distance = pos - candidate;
+             if (distance > kMaxDistance) break;
+-            if (std::memcmp(data.data() + candidate, data.data() + pos, Length) == 0) {
++            if ([&] {
++                std::uint64_t left = 0, right = 0;
++                __builtin_memcpy_inline(&left, data.data() + candidate, std::min(Length, 8u));
++                __builtin_memcpy_inline(&right, data.data() + pos, std::min(Length, 8u));
++                if constexpr (Length > 8) {
++                    std::uint16_t left_tail = 0, right_tail = 0;
++                    __builtin_memcpy_inline(&left_tail, data.data() + candidate + 8, Length - 8);
++                    __builtin_memcpy_inline(&right_tail, data.data() + pos + 8, Length - 8);
++                    return left == right && left_tail == right_tail;
++                }
++                return left == right;
++            }()) {
+                 best = {.distance = static_cast<std::uint16_t>(distance), .length = Length};
+                 return;
+             }
+@@ -556,7 +580,7 @@
+     }
+ 
+     // Index all available prefixes and return the longest match when searching is enabled.
+-    Match find_longest(const Input data, const std::size_t pos, bool search) noexcept {
++    [[gnu::always_inline]] Match find_longest(const Input data, const std::size_t pos, bool search) noexcept {
+         Match best {};
+         probe_prefix<3>(data, pos, best, search);
+         probe_prefix<4>(data, pos, best, search);
+@@ -570,7 +594,7 @@
+     }
+ 
+     // Record the longest available match at every input position.
+-    void collect_matches(const Input data, const std::span<ParseEntry> entries) noexcept {
++    [[gnu::always_inline]] void collect_matches(const Input data, const std::span<ParseEntry> entries) noexcept {
+         const auto n = data.size();
+         std::size_t pos = 0;
+         std::uint64_t chain_visits = 0;
+@@ -583,7 +607,7 @@
+ 
+         // Rebuild the prefix indexes from the current window before resuming at pos.
+         for (auto &[heads, _] : prefixes_)
+-            heads.fill(kInvalidPos);
++            clear_heads(heads);
+         const auto begin = pos > kMaxDistance ? pos - kMaxDistance : 0;
+         for (auto history = begin; history < pos; ++history)
+             find_longest(data, history, false);
+@@ -595,7 +619,7 @@
+ #if defined(__SSE4_1__)
+     // Select tokens and return the minimum encoded size using 16-bit suffix costs with optional rebasing.
+     template <bool Rebase>
+-    [[nodiscard]] static std::uint32_t select_tokens_simd(const Input data,
++    [[nodiscard]] [[gnu::always_inline]] static std::uint32_t select_tokens_simd(const Input data,
+                                                           const std::span<ParseEntry> entries) noexcept {
+         auto recent = _mm_insert_epi16(_mm_set1_epi16(-1), 0, 0);
+         auto older = _mm_set1_epi16(-1);
+@@ -647,7 +671,7 @@
+ #endif
+ 
+     // Store the first token of an optimal encoding per suffix and return the full input's minimum encoded size.
+-    [[nodiscard]] static std::uint32_t select_tokens(const Input data, const std::span<ParseEntry> entries) noexcept {
++    [[nodiscard]] [[gnu::always_inline]] static std::uint32_t select_tokens(const Input data, const std::span<ParseEntry> entries) noexcept {
+ #if defined(__SSE4_1__)
+         if (compress_bound(data.size()) < UINT16_MAX) return select_tokens_simd<false>(data, entries);
+         return select_tokens_simd<true>(data, entries);
+@@ -656,7 +680,7 @@
+         constexpr std::uint32_t kUnreachableCost = UINT32_MAX / 2; // above every valid cost
+ 
+         // Mirror the cost ring so SIMD loads can cross the wrap point.
+-        std::array<std::uint32_t, kCostSlots * 2> costs {};
++        std::array<std::uint32_t, kCostSlots * 2> costs;
+         costs.fill(kUnreachableCost);
+         costs[data.size() & (kCostSlots - 1)] = 0;
+         costs[(data.size() & (kCostSlots - 1)) + kCostSlots] = 0;
+@@ -720,7 +744,7 @@
+     }
+ 
+     // Emit the selected tokens into a buffer large enough for the encoded size.
+-    [[nodiscard]] static Result emit_tokens(const Input data, Byte *output,
++    [[nodiscard]] [[gnu::always_inline]] static Result emit_tokens(const Input data, Byte *output,
+                                             const std::span<const ParseEntry> entries) noexcept {
+         const auto n = data.size();
+         Byte *out = output;
+@@ -753,9 +777,9 @@
+     // Find matches and emit a minimum-size encoding using the prepared workspace.
+     template <bool CheckOutput>
+ #if defined(__GNUC__) || defined(__clang__)
+-    [[gnu::noinline]]
++    
+ #endif
+-    [[nodiscard]] Result compress_impl(const Input data, const Output output,
++    [[nodiscard]] [[gnu::always_inline]] Result compress_impl(const Input data, const Output output,
+                                        const std::span<ParseEntry> entries) noexcept {
+         collect_matches(data, entries);
+         if (const auto size = select_tokens(data, entries); CheckOutput && size > output.size())
+@@ -763,22 +787,6 @@
+         return emit_tokens(data, output.data(), entries);
+     }
+ 
+-    // Prepare the workspace or return an early compression result.
+-    template <bool Check>
+-    [[nodiscard]] std::pair<bool, Result> compress_pre(const Input data, const Output output) noexcept {
+-        if constexpr (Check) {
+-            if (data.empty()) return {false, 0};
+-            if (data.size() > max_input_size()) [[unlikely]]
+-                return {false, Error::InputTooLarge};
+-            if (output.empty()) [[unlikely]]
+-                return {false, Error::OutputTooSmall};
+-        }
+-        if (!buffer_.reserve(data.size())) [[unlikely]]
+-            return {false, Error::AllocationFailed};
+-        heads_.fill(kInvalidPos);
+-        return {true, 0};
+-    }
+-
+ public:
+     OptimalCompressor() noexcept = default; // NOLINT(*member-init)
+     OptimalCompressor(const OptimalCompressor &) = delete;
+@@ -793,40 +801,31 @@
+     }
+ 
+     /// Upper bound on the compressed size in bytes.
+-    [[nodiscard]] static constexpr std::size_t compress_bound(const std::size_t size) noexcept {
++    [[nodiscard]] [[gnu::always_inline]] static constexpr std::size_t compress_bound(const std::size_t size) noexcept {
+         return size + size / 8 + (size % 8 != 0); // N + ⌈N / 8⌉
+     }
+ 
+-    /// Compress into a non-overlapping buffer with exclusive context access, checking sizes when `Check` is true.
+-    /// Unchecked calls require an input size N within `max_input_size` and at least `compress_bound(N)` writable bytes.
+-    template <bool Check>
+-    [[nodiscard]] Result compress(const Input data, const Output output) noexcept {
+-        if (const auto [ready, result] = compress_pre<Check>(data, output); !ready) return result;
+-        return compress_impl<Check>(data, output, {buffer_.data.get(), data.size()});
++    [[gnu::always_inline]] Result compress_external(Input data, Output output, void *scratch) noexcept {
++        clear_heads(heads_);
++        auto *entries = new (scratch) ParseEntry[data.size()];
++        return compress_impl<false>(data, output, {entries, data.size()});
+     }
+ 
+-    /// Compress into a non-overlapping buffer with automatic size checks and exclusive context access.
+-    [[nodiscard]] Result compress(const Input data, const Output output) noexcept {
+-        if (const auto [ready, result] = compress_pre<true>(data, output); !ready) return result;
+-        if (output.size() < compress_bound(data.size())) [[unlikely]]
+-            return compress_impl<true>(data, output, {buffer_.data.get(), data.size()});
+-        return compress_impl<false>(data, output, {buffer_.data.get(), data.size()});
+-    }
+ };
+ 
+ // Expand a valid back-reference into 3..10 writable bytes, allowing source and destination to overlap.
+-inline void copy_reference(Byte *dest, const unsigned distance, const unsigned length) noexcept {
++[[gnu::always_inline]] inline void copy_reference(Byte *dest, const unsigned distance, const unsigned length) noexcept {
+     const Byte *source = dest - distance;
+     if (distance >= length) {
+         // Copy from both ends so fixed-size transfers stay within the reference.
+         if (length >= 8) {
+-            std::memcpy(dest, source, 8);
+-            std::memcpy(dest + length - 2, source + length - 2, 2);
++            __builtin_memcpy_inline(dest, source, 8);
++            __builtin_memcpy_inline(dest + length - 2, source + length - 2, 2);
+         } else if (length >= 4) {
+-            std::memcpy(dest, source, 4);
+-            std::memcpy(dest + length - 4, source + length - 4, 4);
++            __builtin_memcpy_inline(dest, source, 4);
++            __builtin_memcpy_inline(dest + length - 4, source + length - 4, 4);
+         } else {
+-            std::memcpy(dest, source, 2);
++            __builtin_memcpy_inline(dest, source, 2);
+             dest[2] = source[2];
+         }
+         return;
+@@ -835,12 +834,21 @@
+ #if defined(__AVX2__)
+         if (length >= 8) {
+             const auto bytes = _mm_broadcastb_epi8(_mm_cvtsi32_si128(*source));
+-            std::memcpy(dest, &bytes, 8);
+-            std::memcpy(dest + length - 2, &bytes, 2);
++            __builtin_memcpy_inline(dest, &bytes, 8);
++            __builtin_memcpy_inline(dest + length - 2, &bytes, 2);
+             return;
+         }
+ #endif
+-        std::memset(dest, *source, length);
++        switch (length) {
++case 3: __builtin_memset_inline(dest, *source, 3); break;
++case 4: __builtin_memset_inline(dest, *source, 4); break;
++case 5: __builtin_memset_inline(dest, *source, 5); break;
++case 6: __builtin_memset_inline(dest, *source, 6); break;
++case 7: __builtin_memset_inline(dest, *source, 7); break;
++case 8: __builtin_memset_inline(dest, *source, 8); break;
++case 9: __builtin_memset_inline(dest, *source, 9); break;
++case 10: __builtin_memset_inline(dest, *source, 10); break;
++}
+         return;
+     }
+ 
+@@ -853,9 +861,9 @@
+ // Decode tokens while validating input and optionally checking output capacity.
+ template <bool CheckOutput>
+ #if defined(__GNUC__) || defined(__clang__)
+-[[gnu::noinline, gnu::aligned(64)]]
++
+ #endif
+-[[nodiscard]] Result decompress(const Input data, const Output output) noexcept {
++[[nodiscard]] [[gnu::always_inline]] Result decompress(const Input data, const Output output) noexcept {
+ #if defined(__aarch64__)
+     if constexpr (!CheckOutput) asm volatile("nop\nnop\nnop"); // shift the literal loop
+ #endif
+@@ -883,16 +891,16 @@
+                 const auto *source = data.data() + pos;
+                 auto *dest = out + written;
+                 if (lead >= 4) {
+-                    std::memcpy(dest, source, 4);
+-                    std::memcpy(dest + lead - 4, source + lead - 4, 4);
++                    __builtin_memcpy_inline(dest, source, 4);
++                    __builtin_memcpy_inline(dest + lead - 4, source + lead - 4, 4);
+                 } else if (lead >= 2) {
+-                    std::memcpy(dest, source, 2);
++                    __builtin_memcpy_inline(dest, source, 2);
+                     dest[lead - 1] = source[lead - 1];
+                 } else {
+                     *dest = *source;
+                 }
+ #else
+-                std::memcpy(out + written, data.data() + pos, lead);
++                switch (lead) { case 1: __builtin_memcpy_inline(out + written, data.data() + pos, 1); break; case 2: __builtin_memcpy_inline(out + written, data.data() + pos, 2); break; case 3: __builtin_memcpy_inline(out + written, data.data() + pos, 3); break; case 4: __builtin_memcpy_inline(out + written, data.data() + pos, 4); break; case 5: __builtin_memcpy_inline(out + written, data.data() + pos, 5); break; case 6: __builtin_memcpy_inline(out + written, data.data() + pos, 6); break; case 7: __builtin_memcpy_inline(out + written, data.data() + pos, 7); break; case 8: __builtin_memcpy_inline(out + written, data.data() + pos, 8); break; }
+ #endif
+                 written += lead;
+                 pos += lead;
+@@ -928,14 +936,14 @@
+ /// Checked calls limit input to `PTRDIFF_MAX / 5` bytes and may need up to 9 bytes past the decoded size.
+ /// Unchecked calls need sufficient output space, and five times the input size suffices.
+ template <bool Check>
+-[[nodiscard]] Result decompress(const Input data, const Output output) noexcept {
++[[nodiscard]] [[gnu::always_inline]] Result decompress(const Input data, const Output output) noexcept {
+     if (Check && data.size() > static_cast<std::size_t>(PTRDIFF_MAX) / 5) [[unlikely]]
+         return Error::InputTooLarge;
+     return impl::decompress<Check>(data, output);
+ }
+ 
+ /// Decompress into a non-overlapping buffer with automatic size checks.
+-[[nodiscard]] inline Result decompress(const Input data, const Output output) noexcept {
++[[nodiscard]] [[gnu::always_inline]] inline Result decompress(const Input data, const Output output) noexcept {
+     if (data.size() > static_cast<std::size_t>(PTRDIFF_MAX) / 5) [[unlikely]]
+         return Error::InputTooLarge;
+     if (data.size() > output.size() / 5) [[unlikely]]

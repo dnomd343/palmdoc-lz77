@@ -8,9 +8,10 @@ TEST_BUILD ?= build/cpp-test
 FUZZ_BUILD ?= build/cpp-fuzz
 BENCH_BUILD ?= build/cpp-benchmark
 COVERAGE_BUILD ?= build/cpp-coverage
+DATASETS ?= benchmarks/datasets/blocks
 
 .DEFAULT_GOAL := test
-.PHONY: format test fuzz datasets benchmark coverage
+.PHONY: format test fuzz benchmark coverage
 
 format: FORMAT_DIRS := include benchmarks tests src
 format:
@@ -31,14 +32,13 @@ fuzz:
 	$(CMAKE) --build "$(FUZZ_BUILD)" --config RelWithDebInfo --target palmdoc_fuzz --parallel
 	"$(FUZZ_BUILD)/palmdoc_fuzz" -runs=$(FUZZ_RUNS) -max_len=$(FUZZ_MAX_LEN)
 
-DATASETS ?= benchmarks/datasets/blocks
-datasets:
-	$(PYTHON) benchmarks/datasets/build.py --output "$(DATASETS)"
-
-benchmark: datasets
+benchmark: $(DATASETS)
 	$(CMAKE) -S . -B "$(BENCH_BUILD)" -DCMAKE_BUILD_TYPE=Release -DPALMDOC_ENABLE_BENCHMARK=ON
 	$(CMAKE) --build "$(BENCH_BUILD)" --config Release --target palmdoc_bench --parallel
 	$(PYTHON) benchmarks/bench.py --build-dir "$(BENCH_BUILD)" --corpus "$(DATASETS)"
+
+$(DATASETS):
+	$(PYTHON) benchmarks/datasets/build.py --output "$@"
 
 coverage: COVERAGE_RAW = $(COVERAGE_BUILD)/coverage.profraw
 coverage: COVERAGE_PROFILE = $(COVERAGE_BUILD)/coverage.profdata

@@ -12,7 +12,11 @@ class GuardedBuffer {
 public:
     explicit GuardedBuffer(const std::size_t capacity) : storage_(capacity + kGuardSize * 2, kGuard) {}
 
-    std::span<std::uint8_t> Output() {
+    [[nodiscard]] std::span<std::uint8_t> Output() {
+        return std::span(storage_).subspan(kGuardSize, Capacity());
+    }
+
+    [[nodiscard]] std::span<const std::uint8_t> Output() const {
         return std::span(storage_).subspan(kGuardSize, Capacity());
     }
 
@@ -30,7 +34,7 @@ private:
     static constexpr std::uint8_t kGuard = 0xa5;
     static constexpr std::size_t kGuardSize = 17; // exercises unaligned output
 
-    static bool IsGuard(const std::uint8_t byte) {
+    [[nodiscard]] static bool IsGuard(const std::uint8_t byte) {
         return byte == kGuard;
     }
 

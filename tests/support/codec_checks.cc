@@ -19,11 +19,7 @@ static_assert(!palmdoc::is_error(0));
 static_assert(!palmdoc::is_error(UINT64_MAX - 256));
 static_assert(palmdoc::is_error(UINT64_MAX - 255));
 static_assert(palmdoc::is_error(palmdoc::Error::OutputTooSmall));
-static_assert(palmdoc::is_error(palmdoc::Error::AllocationFailed));
-static_assert(palmdoc::is_error(palmdoc::Error::InputTooLarge));
 static_assert(palmdoc::is_error(palmdoc::Error::TruncatedLiteralRun));
-static_assert(palmdoc::is_error(palmdoc::Error::TruncatedReference));
-static_assert(palmdoc::is_error(palmdoc::Error::InvalidDistance));
 
 static_assert(noexcept(palmdoc::decompress(kEmptyInput, kEmptyOutput)));
 

@@ -27,4 +27,4 @@ if(NOT MSVC)
 endif()
 
 include(GoogleTest)
-gtest_discover_tests(palmdoc_test DISCOVERY_TIMEOUT 3)
+gtest_discover_tests(palmdoc_test DISCOVERY_TIMEOUT 3 PROPERTIES LABELS core)

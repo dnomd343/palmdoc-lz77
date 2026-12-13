@@ -88,4 +88,14 @@ TEST_F(OptimalCompression, CostWindow) {
     }
 }
 
+TEST_F(OptimalCompression, LongSuffixCosts) {
+    std::mt19937 rng(kRandomSeed);
+    auto input = RandomBytes(rng, 58253, 128);
+    for (auto &byte : input)
+        byte |= 0x80;
+
+    // Mostly raw bytes drive the SSE4.1 suffix costs past the rebasing threshold.
+    ASSERT_NO_FATAL_FAILURE(CheckCompress(input, Optimality::Optimal));
+}
+
 } // namespace

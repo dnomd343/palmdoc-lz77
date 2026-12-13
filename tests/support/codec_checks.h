@@ -10,7 +10,7 @@ inline constexpr palmdoc::Input kEmptyInput {};
 inline constexpr palmdoc::Output kEmptyOutput {};
 
 // Minimum encoded size, computed independently by enumerating legal tokens and history distances.
-std::size_t MinSize(palmdoc::Input data);
+[[nodiscard]] std::size_t MinSize(palmdoc::Input data);
 
 // Call both assertion helpers below via ASSERT_NO_FATAL_FAILURE to stop the caller on failure.
 // Independently interpret the encoded tokens and compare them with the expected bytes.

@@ -1,4 +1,5 @@
 CMAKE ?= cmake
+CTEST ?= ctest
 PYTHON ?= python3
 CLANG_FORMAT ?= clang-format
 LLVM_COV ?= xcrun llvm-cov
@@ -23,7 +24,7 @@ format:
 test:
 	$(CMAKE) -S . -B "$(TEST_BUILD)" -DPALMDOC_ENABLE_TESTING=ON
 	$(CMAKE) --build "$(TEST_BUILD)" --target palmdoc_test --parallel
-	"$(TEST_BUILD)/palmdoc_test"
+	$(CMAKE) -E chdir "$(TEST_BUILD)" $(CTEST) --output-on-failure -L '^core$$'
 
 fuzz: FUZZ_RUNS ?= 300000
 fuzz: FUZZ_MAX_LEN ?= 16384

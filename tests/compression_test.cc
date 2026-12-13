@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <initializer_list>
 #include <random>
 #include <span>
@@ -16,8 +17,11 @@
 
 namespace {
 
+using palmdoc::BalancedCompressor;
+using palmdoc::BestCompressor;
 using palmdoc::Byte;
 using palmdoc::Error;
+using palmdoc::FastCompressor;
 using palmdoc::Input;
 using palmdoc::Level;
 using test_support::CheckDecode;
@@ -29,9 +33,31 @@ using test_support::RandomBytes;
 
 using Compression = test_support::CompressionFixture;
 
+constexpr auto kGreedyMaxInput = PTRDIFF_MAX == INT32_MAX ? 1431655764ULL : UINT32_MAX;
+static_assert(FastCompressor::max_input_size() == kGreedyMaxInput);
+static_assert(BalancedCompressor::max_input_size() == kGreedyMaxInput);
+static_assert(BestCompressor::max_input_size() == 1073741815);
+static_assert(FastCompressor::compress_bound(kGreedyMaxInput) <= PTRDIFF_MAX);
+static_assert(BestCompressor::compress_bound(BestCompressor::max_input_size()) == 1207959542);
+
+template <typename Context>
+void CheckEmptyInput(Context &context) {
+    EXPECT_EQ(context.template compress<false>({}, {}), 0);
+    EXPECT_EQ(context.template compress<true>({}, {}), 0);
+    EXPECT_EQ(context.compress({}, {}), 0);
+}
+
+template <typename Encode>
+void CheckEncoded(const Encode &encode, const std::size_t capacity, const Input expected) {
+    GuardedBuffer storage(capacity);
+    ASSERT_EQ(encode(storage.Output()), expected.size());
+    ASSERT_TRUE(std::ranges::equal(storage.Output().first(expected.size()), expected));
+    ASSERT_TRUE(storage.CheckUnwritten(expected.size()));
+}
+
 template <unsigned HashBits, unsigned MaxChainVisits, bool ProbeRawInterior>
 void CheckGreedyParameters(const Input input) {
-    SCOPED_TRACE(testing::Message() << "hash bits=" << HashBits << ", chain visits=" << MaxChainVisits
+    SCOPED_TRACE(testing::Message() << "hash bits=" << HashBits << ", max chain visits=" << MaxChainVisits
                                     << ", probe raw interior=" << ProbeRawInterior);
     palmdoc::impl::GreedyCompressor<HashBits, MaxChainVisits, ProbeRawInterior> context;
     static_assert(sizeof(context) == (1u << HashBits) * 4 + 8192);
@@ -39,7 +65,7 @@ void CheckGreedyParameters(const Input input) {
     const auto size = context.compress(input, output);
     ASSERT_FALSE(palmdoc::is_error(size));
     ASSERT_LE(size, output.size());
-    const auto encoded = std::span(output).first(size);
+    const auto encoded = Input(output).first(size);
     ASSERT_NO_FATAL_FAILURE(CheckStream(encoded, input));
     ASSERT_NO_FATAL_FAILURE(CheckDecode(encoded, input));
 }
@@ -48,9 +74,6 @@ template <typename Context>
 void CheckOutputModes(const char *name, const unsigned bound_divisor) {
     SCOPED_TRACE(name);
     Context context;
-    EXPECT_EQ(context.template compress<false>({}, {}), 0);
-    EXPECT_EQ(context.template compress<true>({}, {}), 0);
-    EXPECT_EQ(context.compress({}, {}), 0);
 
     std::mt19937 rng(kRandomSeed);
     for (const unsigned size : {1, 2, 3, 7, 8, 9, 17, 2047, 2048, 4097}) {
@@ -59,30 +82,23 @@ void CheckOutputModes(const char *name, const unsigned bound_divisor) {
             const auto input = RandomBytes(rng, size, alphabet);
             const auto bound = size + size / bound_divisor + (size % bound_divisor != 0);
             ASSERT_EQ(Context::compress_bound(size), bound);
-            std::vector<Byte> checked(bound);
-            const auto length = context.template compress<true>(input, checked);
+            GuardedBuffer checked(bound);
+            const auto length = context.template compress<true>(input, checked.Output());
             ASSERT_FALSE(palmdoc::is_error(length));
             ASSERT_LE(length, bound);
-            const auto checked_stream = std::span(checked).first(length);
-
-            GuardedBuffer automatic(bound);
-            ASSERT_EQ(context.compress(input, automatic.Output()), length);
-            ASSERT_TRUE(std::ranges::equal(automatic.Output().first(length), checked_stream));
-            ASSERT_TRUE(automatic.CheckUnwritten(length));
-
-            GuardedBuffer exact(length);
-            ASSERT_EQ(context.compress(input, exact.Output()), length);
-            ASSERT_TRUE(std::ranges::equal(exact.Output(), checked_stream));
-            ASSERT_TRUE(exact.CheckGuards());
-
-            GuardedBuffer unchecked(bound);
-            ASSERT_EQ(context.template compress<false>(input, unchecked.Output()), length);
-            const auto unchecked_stream = unchecked.Output().first(length);
-            ASSERT_TRUE(std::ranges::equal(unchecked_stream, checked_stream));
-            ASSERT_TRUE(unchecked.CheckUnwritten(length));
-            ASSERT_NO_FATAL_FAILURE(CheckDecode(unchecked_stream, input));
-
             ASSERT_GT(length, 0u);
+            ASSERT_TRUE(checked.CheckUnwritten(length));
+            const Input checked_stream = checked.Output().first(length);
+
+            const auto automatic = [&](const palmdoc::Output output) { return context.compress(input, output); };
+            const auto unchecked = [&](const palmdoc::Output output) {
+                return context.template compress<false>(input, output);
+            };
+            ASSERT_NO_FATAL_FAILURE(CheckEncoded(automatic, bound, checked_stream));
+            ASSERT_NO_FATAL_FAILURE(CheckEncoded(automatic, length, checked_stream));
+            ASSERT_NO_FATAL_FAILURE(CheckEncoded(unchecked, bound, checked_stream));
+            ASSERT_NO_FATAL_FAILURE(CheckDecode(checked_stream, input));
+
             GuardedBuffer short_output(length - 1);
             EXPECT_EQ(context.compress(input, short_output.Output()), Error::OutputTooSmall);
             EXPECT_TRUE(short_output.CheckGuards());
@@ -90,25 +106,30 @@ void CheckOutputModes(const char *name, const unsigned bound_divisor) {
             EXPECT_EQ(context.template compress<true>(input, short_checked.Output()), Error::OutputTooSmall);
             EXPECT_TRUE(short_checked.CheckGuards());
 
-            // Retry on the same context immediately after failure.
-            GuardedBuffer retry(length);
-            ASSERT_EQ(context.template compress<true>(input, retry.Output()), length);
-            ASSERT_TRUE(std::ranges::equal(retry.Output(), checked_stream));
-            ASSERT_TRUE(retry.CheckGuards());
+            const auto retry = [&](const palmdoc::Output output) {
+                return context.template compress<true>(input, output);
+            };
+            ASSERT_NO_FATAL_FAILURE(CheckEncoded(retry, length, checked_stream));
         }
     }
 }
 
 TEST_F(Compression, EmptyInput) {
     ASSERT_NO_FATAL_FAILURE(CheckCompress({}));
-    EXPECT_EQ(fast.compress({}, {}), 0u);
-    EXPECT_EQ(balanced.compress({}, {}), 0u);
-    EXPECT_EQ(best.compress({}, {}), 0u);
+    CheckEmptyInput(fast);
+    CheckEmptyInput(balanced);
+    CheckEmptyInput(best);
 }
 
 TEST_F(Compression, InputSizeBoundaries) {
     std::mt19937 rng(kRandomSeed);
-    for (const unsigned size : {2046, 2047, 2048, 2049, 4095, 4096, 4097, 58252, 58253, 65535, 65536, 65537}) {
+    constexpr std::array sizes {
+        2046u,  2047u,  2048u,  2049u, // history window
+        4095u,  4096u,  4097u,         // common record size
+        58252u, 58253u,                // 16-bit SIMD cost bound
+        65535u, 65536u, 65537u,        // 16-bit input position boundary
+    };
+    for (const auto size : sizes) {
         for (const unsigned alphabet : {1, 4, 256}) {
             SCOPED_TRACE(testing::Message() << "length=" << size << ", alphabet=" << alphabet);
             const auto input = RandomBytes(rng, size, alphabet);
@@ -153,44 +174,30 @@ TEST_F(Compression, ContextReuse) {
         RandomBytes(rng, 17, 256),
         RandomBytes(rng, 4097, 16),
     };
-    for (const auto level : kLevels) {
-        SCOPED_TRACE(testing::Message() << "level=" << static_cast<unsigned>(level));
+    const auto check = [&inputs]<typename Context>(Context &context, const char *name) {
+        SCOPED_TRACE(name);
         for (const auto &input : inputs) {
             SCOPED_TRACE(input.size());
-            palmdoc::FastCompressor fresh_fast;
-            palmdoc::BalancedCompressor fresh_balanced;
-            palmdoc::BestCompressor fresh_best;
-            std::vector<Byte> baseline(input.size() * 2);
-            palmdoc::Result expected;
-            switch (level) {
-                case Level::Fast:
-                    expected = fresh_fast.compress(input, baseline);
-                    break;
-                case Level::Balanced:
-                    expected = fresh_balanced.compress(input, baseline);
-                    break;
-                default:
-                    expected = fresh_best.compress(input, baseline);
-                    break;
-            }
+            Context fresh;
+            GuardedBuffer baseline(Context::compress_bound(input.size()));
+            const auto expected = fresh.compress(input, baseline.Output());
             ASSERT_FALSE(palmdoc::is_error(expected));
-            ASSERT_LE(expected, baseline.size());
-
-            GuardedBuffer storage(baseline.size());
-            const auto actual = Compress(input, storage.Output(), level);
-            ASSERT_EQ(actual, expected);
-            const auto stream = storage.Output().first(actual);
-            ASSERT_TRUE(std::ranges::equal(stream, std::span(baseline).first(expected)));
-            ASSERT_TRUE(storage.CheckUnwritten(actual));
+            ASSERT_TRUE(baseline.CheckUnwritten(expected));
+            const Input stream = baseline.Output().first(expected);
+            const auto encode = [&](const palmdoc::Output output) { return context.compress(input, output); };
+            ASSERT_NO_FATAL_FAILURE(CheckEncoded(encode, baseline.Output().size(), stream));
             ASSERT_NO_FATAL_FAILURE(CheckStream(stream, input));
         }
-    }
+    };
+    ASSERT_NO_FATAL_FAILURE(check(fast, "Fast"));
+    ASSERT_NO_FATAL_FAILURE(check(balanced, "Balanced"));
+    ASSERT_NO_FATAL_FAILURE(check(best, "Best"));
 }
 
 TEST_F(Compression, OutputModes) {
-    ASSERT_NO_FATAL_FAILURE(CheckOutputModes<palmdoc::FastCompressor>("Fast", 2));
-    ASSERT_NO_FATAL_FAILURE(CheckOutputModes<palmdoc::BalancedCompressor>("Balanced", 2));
-    ASSERT_NO_FATAL_FAILURE(CheckOutputModes<palmdoc::BestCompressor>("Best", 8));
+    ASSERT_NO_FATAL_FAILURE(CheckOutputModes<FastCompressor>("Fast", 2));
+    ASSERT_NO_FATAL_FAILURE(CheckOutputModes<BalancedCompressor>("Balanced", 2));
+    ASSERT_NO_FATAL_FAILURE(CheckOutputModes<BestCompressor>("Best", 8));
 }
 
 TEST_F(Compression, OutputCapacity) {
@@ -217,6 +224,7 @@ TEST_F(Compression, OutputCapacity) {
             ASSERT_GT(expected, 0u);
             const auto encoded_size = static_cast<std::size_t>(expected);
             baseline.resize(encoded_size);
+            ASSERT_NO_FATAL_FAILURE(CheckDecode(baseline, input));
 
             std::vector<std::size_t> capacities;
             if (input.size() <= 65) {
@@ -240,11 +248,9 @@ TEST_F(Compression, OutputCapacity) {
                 if (capacity < expected) {
                     ASSERT_EQ(result, Error::OutputTooSmall);
                 } else {
-                    ASSERT_FALSE(palmdoc::is_error(result));
                     ASSERT_EQ(result, expected);
                     ASSERT_TRUE(std::ranges::equal(storage.Output().first(result), baseline));
                     ASSERT_TRUE(storage.CheckUnwritten(result));
-                    ASSERT_NO_FATAL_FAILURE(CheckDecode(storage.Output().first(result), input));
                 }
             }
         }

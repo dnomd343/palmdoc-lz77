@@ -19,7 +19,7 @@ protected:
     void CheckEncoding(palmdoc::Input input, palmdoc::Input expected);
     void CheckCompress(palmdoc::Input input, Optimality optimality = Optimality::None);
 
-    palmdoc::Result Compress(palmdoc::Input input, palmdoc::Output output, palmdoc::Level level);
+    [[nodiscard]] palmdoc::Result Compress(palmdoc::Input input, palmdoc::Output output, palmdoc::Level level);
 };
 
 } // namespace test_support

@@ -24,38 +24,47 @@ using test_support::GuardedBuffer;
 using test_support::kRandomSeed;
 
 using Decode = palmdoc::Result (*)(Input, palmdoc::Output) noexcept;
-constexpr std::array kDecoders {
-    static_cast<Decode>(palmdoc::decompress),
-    palmdoc::decompress<true>,
-    palmdoc::decompress<false>,
+
+struct Decoder {
+    const char *name;
+    Decode decode;
 };
 
+constexpr Decoder kAutomatic {"automatic", palmdoc::decompress};
+constexpr Decoder kChecked {"checked", palmdoc::decompress<true>};
+constexpr Decoder kUnchecked {"unchecked", palmdoc::decompress<false>};
+constexpr std::array kDecoders {kAutomatic, kChecked, kUnchecked};
+constexpr std::array kCapacityCheckingDecoders {kAutomatic, kChecked};
+
 void CheckInvalid(const Input encoded, const Error expected) {
-    for (std::size_t mode = 0; mode < kDecoders.size(); ++mode) {
-        SCOPED_TRACE(testing::Message() << "decode mode=" << mode);
+    for (const auto &[name, decode] : kDecoders) {
+        SCOPED_TRACE(name);
         GuardedBuffer storage(encoded.size() * 5);
-        ASSERT_EQ(kDecoders[mode](encoded, storage.Output()), expected);
+        ASSERT_EQ(decode(encoded, storage.Output()), expected);
         ASSERT_TRUE(storage.CheckGuards());
     }
 }
 
+void CheckDecoded(const GuardedBuffer &storage, const palmdoc::Result result, const Input expected) {
+    ASSERT_EQ(result, expected.size());
+    ASSERT_TRUE(std::ranges::equal(expected, storage.Output().first(expected.size())));
+    ASSERT_TRUE(storage.CheckUnwritten(expected.size()));
+}
+
 // Between the decoded size and the guaranteed capacity, either success or OutputTooSmall is valid.
 void CheckCapacities(const Input encoded, const Input expected) {
-    const auto guaranteed = std::min(encoded.size() * 5, expected.size() + 9);
-    for (std::size_t mode = 0; mode < 2; ++mode) {
-        for (std::size_t capacity = 0; capacity <= encoded.size() * 5 + 1; ++capacity) {
-            SCOPED_TRACE(testing::Message() << "decode mode=" << mode << ", capacity=" << capacity);
+    const auto bound = encoded.size() * 5;
+    const auto guaranteed = std::min(bound, expected.size() + 9);
+    for (const auto &[name, decode] : kCapacityCheckingDecoders) {
+        for (std::size_t capacity = 0; capacity <= bound + 1; ++capacity) {
+            SCOPED_TRACE(testing::Message() << "decoder=" << name << ", capacity=" << capacity);
             GuardedBuffer storage(capacity);
-            const auto result = kDecoders[mode](encoded, storage.Output());
+            const auto result = decode(encoded, storage.Output());
             ASSERT_TRUE(storage.CheckGuards());
             if (capacity < expected.size()) {
                 ASSERT_EQ(result, Error::OutputTooSmall);
-            } else if (capacity < guaranteed && result == Error::OutputTooSmall) {
-                continue;
-            } else {
-                ASSERT_EQ(result, expected.size());
-                ASSERT_TRUE(std::ranges::equal(expected, storage.Output().first(result)));
-                ASSERT_TRUE(storage.CheckUnwritten(result));
+            } else if (capacity >= guaranteed || result != Error::OutputTooSmall) {
+                ASSERT_NO_FATAL_FAILURE(CheckDecoded(storage, result, expected));
             }
         }
     }
@@ -81,7 +90,8 @@ void CheckReference(const unsigned distance, const unsigned length) {
 }
 
 TEST(Decompression, EmptyInput) {
-    for (const auto decode : kDecoders) {
+    for (const auto &[name, decode] : kDecoders) {
+        SCOPED_TRACE(name);
         EXPECT_EQ(decode({}, {}), 0);
     }
     ASSERT_NO_FATAL_FAILURE(CheckDecode({}, {}));
@@ -221,36 +231,23 @@ TEST(Decompression, TokenCapacityBoundaries) {
 TEST(Decompression, BelowWorstCaseCapacity) {
     std::vector<Byte> encoded(500, 'A');
     for (unsigned i = 0; i < 250; ++i) {
-        encoded.push_back(0x80);
-        encoded.push_back(0x0f);
+        AppendReference(encoded, 1, 10);
     }
     ASSERT_EQ(encoded.size(), 1000);
 
-    GuardedBuffer storage(3500);
-    EXPECT_EQ(palmdoc::decompress(encoded, storage.Output()), 3000);
-    EXPECT_TRUE(std::ranges::all_of(storage.Output().first(3000), [](Byte c) { return c == 'A'; }));
-    EXPECT_TRUE(storage.CheckUnwritten(3000));
+    const std::vector<Byte> expected(3000, 'A');
+    GuardedBuffer automatic(3500);
+    GuardedBuffer checked(expected.size() + 9);
+    GuardedBuffer unchecked(expected.size());
+    ASSERT_NO_FATAL_FAILURE(CheckDecoded(automatic, kAutomatic.decode(encoded, automatic.Output()), expected));
+    ASSERT_NO_FATAL_FAILURE(CheckDecoded(checked, kChecked.decode(encoded, checked.Output()), expected));
+    ASSERT_NO_FATAL_FAILURE(CheckDecoded(unchecked, kUnchecked.decode(encoded, unchecked.Output()), expected));
 
-    GuardedBuffer tight(3009);
-    ASSERT_EQ(palmdoc::decompress<true>(encoded, tight.Output()), 3000);
-    EXPECT_TRUE(std::ranges::all_of(tight.Output().first(3000), [](Byte c) { return c == 'A'; }));
-    EXPECT_TRUE(tight.CheckUnwritten(3000));
-
-    GuardedBuffer short_output(2999);
-    EXPECT_EQ(palmdoc::decompress<true>(encoded, short_output.Output()), Error::OutputTooSmall);
-    EXPECT_TRUE(short_output.CheckGuards());
-
-    GuardedBuffer unchecked(3000);
-    ASSERT_EQ(palmdoc::decompress<false>(encoded, unchecked.Output()), 3000);
-    EXPECT_TRUE(std::ranges::all_of(unchecked.Output(), [](Byte c) { return c == 'A'; }));
-    EXPECT_TRUE(unchecked.CheckGuards());
-}
-
-TEST(Decompression, RejectsZeroDistance) {
-    for (unsigned length = 0; length < 8; ++length) {
-        const std::array<Byte, 3> encoded {'A', 0x80, static_cast<Byte>(length)};
-        ASSERT_NO_FATAL_FAILURE(CheckInvalid(encoded, Error::InvalidDistance));
-        ASSERT_NO_FATAL_FAILURE(CheckInvalid(std::span(encoded).subspan(1), Error::InvalidDistance));
+    for (const auto &[name, decode] : kCapacityCheckingDecoders) {
+        SCOPED_TRACE(name);
+        GuardedBuffer short_output(expected.size() - 1);
+        EXPECT_EQ(decode(encoded, short_output.Output()), Error::OutputTooSmall);
+        EXPECT_TRUE(short_output.CheckGuards());
     }
 }
 
@@ -271,12 +268,20 @@ TEST(Decompression, RejectsTruncatedTokens) {
     }
 }
 
-TEST(Decompression, RejectsMissingHistory) {
-    for (const unsigned distance : {1, 2, 10, 256, 2047}) {
-        std::vector<Byte> encoded(distance - 1, 65);
+TEST(Decompression, RejectsInvalidDistance) {
+    constexpr struct {
+        unsigned distance;
+        unsigned history;
+    } cases[] {
+        {0, 0}, {0, 1}, {1, 0}, {2, 1}, {10, 9}, {256, 255}, {2047, 2046},
+    };
+
+    for (const auto &[distance, history] : cases) {
+        std::vector<Byte> encoded(history, 'A');
         for (unsigned length = 3; length <= 10; ++length) {
-            SCOPED_TRACE(testing::Message() << "distance=" << distance << ", length=" << length);
-            encoded.resize(distance - 1);
+            SCOPED_TRACE(testing::Message()
+                         << "distance=" << distance << ", history=" << history << ", length=" << length);
+            encoded.resize(history);
             AppendReference(encoded, distance, length);
             ASSERT_NO_FATAL_FAILURE(CheckInvalid(encoded, Error::InvalidDistance));
         }
@@ -284,17 +289,33 @@ TEST(Decompression, RejectsMissingHistory) {
 }
 
 TEST(Decompression, MalformedInputWithShortOutput) {
-    constexpr std::array<Byte, 2> encoded {'A', 0x80};
+    constexpr std::array<Byte, 2> truncated_literal {'A', 1};
+    constexpr std::array<Byte, 2> truncated_reference {'A', 0x80};
+    constexpr std::array<Byte, 3> invalid_distance {'A', 0x80, 0x10};
+
+    const struct {
+        Input encoded;
+        Error error;
+    } cases[] {
+        {truncated_literal, Error::TruncatedLiteralRun},
+        {truncated_reference, Error::TruncatedReference},
+        {invalid_distance, Error::InvalidDistance},
+    };
+
     // Either error may be reported first.
-    for (std::size_t mode = 0; mode < 2; ++mode) {
-        for (std::size_t capacity = 0; capacity < encoded.size() * 5; ++capacity) {
-            GuardedBuffer storage(capacity);
-            const auto result = kDecoders[mode](encoded, storage.Output());
-            ASSERT_TRUE(result == Error::OutputTooSmall || result == Error::TruncatedReference);
-            ASSERT_TRUE(storage.CheckGuards());
+    for (const auto &[encoded, error] : cases) {
+        for (const auto &[name, decode] : kCapacityCheckingDecoders) {
+            for (std::size_t capacity = 0; capacity < encoded.size() * 5; ++capacity) {
+                SCOPED_TRACE(testing::Message() << "decoder=" << name << ", capacity=" << capacity
+                                                << ", malformed error=" << static_cast<palmdoc::Result>(error));
+                GuardedBuffer storage(capacity);
+                const auto result = decode(encoded, storage.Output());
+                ASSERT_TRUE(result == Error::OutputTooSmall || result == error);
+                ASSERT_TRUE(storage.CheckGuards());
+            }
         }
+        ASSERT_NO_FATAL_FAILURE(CheckInvalid(encoded, error));
     }
-    ASSERT_NO_FATAL_FAILURE(CheckInvalid(encoded, Error::TruncatedReference));
 }
 
 } // namespace

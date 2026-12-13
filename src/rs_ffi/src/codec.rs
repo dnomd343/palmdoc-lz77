@@ -1,68 +1,167 @@
 use crate::{ffi, Buffer, Error};
-use std::{ffi::c_void, ptr::NonNull};
+use std::ptr::NonNull;
 
+// Results below the reserved error range are byte counts.
 fn result_size(result: u64) -> Result<usize, Error> {
-    if result < ffi::ERROR_MIN {
-        usize::try_from(result).map_err(|_| Error::NativeFailure)
-    } else if result == ffi::ERROR_OUTPUT_TOO_SMALL {
-        Err(Error::OutputTooSmall)
-    } else if result == ffi::ERROR_INVALID_INPUT {
-        Err(Error::InvalidInput)
-    } else if result == ffi::ERROR_INPUT_TOO_LARGE {
-        Err(Error::InputTooLarge)
-    } else {
-        Err(Error::NativeFailure)
+    match result {
+        size if size < ffi::PDLZ77_ERROR_MIN => usize::try_from(size).map_err(|_| Error::UnexpectedFailure),
+        ffi::PDLZ77_OUTPUT_TOO_SMALL => Err(Error::OutputTooSmall),
+        ffi::PDLZ77_TRUNCATED_LITERAL_RUN => Err(Error::TruncatedLiteralRun),
+        ffi::PDLZ77_TRUNCATED_REFERENCE => Err(Error::TruncatedReference),
+        ffi::PDLZ77_INVALID_DISTANCE => Err(Error::InvalidDistance),
+        ffi::PDLZ77_INPUT_TOO_LARGE => Err(Error::InputTooLarge),
+        ffi::PDLZ77_ALLOCATION_FAILED => Err(Error::AllocationFailed),
+        _ => Err(Error::UnexpectedFailure),
     }
 }
 
-// SAFETY: the native writer initialized the complete successful prefix in the
-// last prepared storage. No storage changes occurred after preparation.
+/// Returns the initialized prefix on success.
+///
+/// # Safety
+///
+/// Call after successful preparation and before `finish`, with the same
+/// storage and its prepared slice length as `capacity`. If `result` is a
+/// byte count within that capacity, the entire prefix must be initialized.
 unsafe fn finish_output<B: Buffer + ?Sized>(output: &mut B, result: u64, capacity: usize) -> Result<&[u8], Error> {
     let written = result_size(result)?;
     if written > capacity {
-        return Err(Error::NativeFailure);
+        return Err(Error::UnexpectedFailure);
     }
-    // SAFETY: the native contract and the capacity check satisfy finish.
+    // SAFETY: The caller provides initialized output and the count fits.
     Ok(unsafe { output.finish(written) })
 }
 
-/// Compression speed/size tradeoff.
+/// Compression presets for different speed and size trade-offs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
-    /// Favor compression speed.
+    /// Bounded search with greedy tokens and a raw-run suffix probe.
     Fast,
-    /// Balance compression speed and output size.
+    /// Greedy compression with a higher search limit and match probes within
+    /// raw runs.
     Balanced,
-    /// Favor smaller output with a more expensive search.
+    /// Full match search and dynamic programming for minimum encoded size.
     Best,
 }
 
-/// Reusable workspace for independent records.
-///
-/// Retains allocations across calls and errors. May move between threads;
-/// compression requires exclusive access.
-pub struct Compressor {
-    context: NonNull<c_void>,
-}
-
-// SAFETY: the C++ object contains only exclusively owned arrays/vectors, has no
-// thread affinity, and every operation requires &mut self. No pointers escape.
-unsafe impl Send for Compressor {}
-
-impl Compressor {
-    /// Allocate a workspace, returning [`Error::AllocationFailed`] on failure.
-    pub fn new() -> Result<Self, Error> {
-        // SAFETY: creation takes no arguments and returns an owned handle or null.
-        let context = unsafe { ffi::palmdoc_cctx_create() };
-        Ok(Self {
-            context: NonNull::new(context).ok_or(Error::AllocationFailed)?,
-        })
+// Upper bound on the compressed size in bytes.
+fn compression_bound(size: usize, level: Level) -> Result<usize, Error> {
+    let (limit, divisor) = match level {
+        Level::Fast | Level::Balanced => (u32::MAX as usize, 2),
+        Level::Best => ((u32::MAX / 4 - 8) as usize, 8),
+    };
+    if size > limit.min(isize::MAX as usize) {
+        return Err(Error::InputTooLarge);
     }
 
-    /// Compress one record into `output`, returning its initialized prefix.
+    let bound = size + size.div_ceil(divisor);
+    if bound > isize::MAX as usize {
+        return Err(Error::InputTooLarge);
+    }
+    Ok(bound)
+}
+
+// Upper bound on the decompressed size in bytes.
+fn decompression_bound(size: usize) -> Result<usize, Error> {
+    if size > isize::MAX as usize / 5 {
+        return Err(Error::InputTooLarge);
+    }
+    Ok(size * 5)
+}
+
+struct Context<T>(Option<NonNull<T>>);
+
+impl<T> Context<T> {
+    fn new() -> Self {
+        Self(None)
+    }
+
+    /// Compresses with exclusive use of a context, creating it on first use.
     ///
-    /// See [`Buffer`] for output semantics. For supported inputs, a fixed buffer
-    /// of `2 * data.len()` bytes suffices; smaller buffers work if the result fits.
+    /// # Safety
+    ///
+    /// The FFI functions must match this context. The input length must be
+    /// within the compressor's limit, and `bound` must cover its output.
+    #[inline]
+    unsafe fn compress<'a, B: Buffer + ?Sized>(
+        &mut self,
+        data: &[u8],
+        output: &'a mut B,
+        bound: usize,
+        create: unsafe extern "C" fn() -> *mut T,
+        checked: unsafe extern "C" fn(*mut T, *const u8, usize, *mut u8, usize) -> u64,
+        unchecked: unsafe extern "C" fn(*mut T, *const u8, usize, *mut u8) -> u64,
+    ) -> Result<&'a [u8], Error> {
+        let context = if let Some(context) = self.0 {
+            context
+        } else {
+            // SAFETY: The constructor returns an owned context or null.
+            let context = NonNull::new(unsafe { create() }).ok_or(Error::AllocationFailed)?;
+            self.0 = Some(context);
+            context
+        };
+
+        // SAFETY: The buffers are disjoint and valid for the call. The checked
+        // entry receives the actual capacity, and the unchecked entry is used
+        // only when the output bound fits. Success implies an initialized
+        // prefix of the reported length.
+        unsafe {
+            let storage = output.prepare(bound)?;
+            let capacity = storage.len();
+            let destination = storage.as_mut_ptr().cast();
+            let result = if capacity >= bound {
+                unchecked(context.as_ptr(), data.as_ptr(), data.len(), destination)
+            } else {
+                checked(context.as_ptr(), data.as_ptr(), data.len(), destination, capacity)
+            };
+            finish_output(output, result, capacity)
+        }
+    }
+
+    fn destroy(&mut self, destroy: unsafe extern "C" fn(*const T)) {
+        if let Some(context) = self.0.take() {
+            // SAFETY: The matching destructor releases this owned context.
+            unsafe { destroy(context.as_ptr()) };
+        }
+    }
+}
+
+/// Reusable compressor for independent records.
+///
+/// Each level allocates workspace on first use and reuses it across calls.
+/// The compressor can move between threads and requires exclusive access
+/// during compression.
+pub struct Compressor {
+    fast: Context<ffi::pdlz77_fast_ctx>,
+    balanced: Context<ffi::pdlz77_balanced_ctx>,
+    best: Context<ffi::pdlz77_best_ctx>,
+}
+
+// SAFETY: The contexts are exclusively owned and have no thread affinity.
+// Compression requires a mutable borrow of the compressor.
+unsafe impl Send for Compressor {}
+
+impl Default for Compressor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Compressor {
+    /// Creates a compressor that allocates workspace on first use.
+    pub fn new() -> Self {
+        Self {
+            fast: Context::new(),
+            balanced: Context::new(),
+            best: Context::new(),
+        }
+    }
+
+    /// Compresses one record into `output` and returns its initialized prefix.
+    ///
+    /// For an input of length `n`, a fixed buffer of `n + ceil(n / 2)` bytes
+    /// suffices for Fast and Balanced, and `n + ceil(n / 8)` for Best.
+    /// Smaller buffers work if the result fits. See [`Buffer`] for output state
+    /// on error. If context creation fails, output is unchanged.
     #[inline]
     pub fn compress<'a, B: Buffer + ?Sized>(
         &mut self,
@@ -70,50 +169,60 @@ impl Compressor {
         output: &'a mut B,
         level: Level,
     ) -> Result<&'a [u8], Error> {
-        let encode = match level {
-            Level::Fast => ffi::palmdoc_compress_fast,
-            Level::Balanced => ffi::palmdoc_compress_balanced,
-            Level::Best => ffi::palmdoc_compress_best,
-        };
-        self.compress_into(data, output, encode)
-    }
+        let bound = compression_bound(data.len(), level);
+        if data.is_empty() || bound.is_err() {
+            // SAFETY: The empty prefix is valid after successful preparation.
+            unsafe {
+                output.prepare(0)?;
+                bound?;
+                return Ok(output.finish(0));
+            }
+        }
 
-    fn compress_into<'a, B: Buffer + ?Sized>(
-        &mut self,
-        data: &[u8],
-        output: &'a mut B,
-        encode: unsafe extern "C" fn(*mut c_void, *const c_void, usize, *mut c_void, usize) -> u64,
-    ) -> Result<&'a [u8], Error> {
-        // SAFETY: bounds queries access no memory. Prepare preserves initialized
-        // bytes, and C only writes initialized bytes, including on failure.
+        let bound = bound?;
+
+        // SAFETY: Each arm uses the matching context and functions. The input
+        // length and output bound were checked for that level.
         unsafe {
-            let bound = ffi::palmdoc_compress_bound(data.len());
-            // Prepare even on invalid input to reset growable output length.
-            let storage = output.prepare(result_size(bound).unwrap_or(0))?;
-            result_size(bound)?;
-            let capacity = storage.len();
-            let result = encode(
-                self.context.as_ptr(),
-                data.as_ptr().cast(),
-                data.len(),
-                storage.as_mut_ptr().cast(),
-                capacity,
-            );
-            // Buffers are disjoint, C retains no pointers, and initializes the
-            // successful prefix. The prepared allocation has not changed.
-            finish_output(output, result, capacity)
+            match level {
+                Level::Fast => self.fast.compress(
+                    data,
+                    output,
+                    bound,
+                    ffi::pdlz77_fast_ctx_create,
+                    ffi::pdlz77_compress_fast,
+                    ffi::pdlz77_compress_fast_unsafe,
+                ),
+                Level::Balanced => self.balanced.compress(
+                    data,
+                    output,
+                    bound,
+                    ffi::pdlz77_balanced_ctx_create,
+                    ffi::pdlz77_compress_balanced,
+                    ffi::pdlz77_compress_balanced_unsafe,
+                ),
+                Level::Best => self.best.compress(
+                    data,
+                    output,
+                    bound,
+                    ffi::pdlz77_best_ctx_create,
+                    ffi::pdlz77_compress_best,
+                    ffi::pdlz77_compress_best_unsafe,
+                ),
+            }
         }
     }
 }
 
 impl Drop for Compressor {
     fn drop(&mut self) {
-        // SAFETY: this handle is uniquely owned and destroyed exactly once.
-        unsafe { ffi::palmdoc_cctx_destroy(self.context.as_ptr()) }
+        self.fast.destroy(ffi::pdlz77_fast_ctx_destroy);
+        self.balanced.destroy(ffi::pdlz77_balanced_ctx_destroy);
+        self.best.destroy(ffi::pdlz77_best_ctx_destroy);
     }
 }
 
-/// Compress into a new Vec using a temporary workspace.
+/// Compresses one record into a new vector using a temporary context.
 #[inline]
 pub fn compress(data: &[u8], level: Level) -> Result<Vec<u8>, Error> {
     let mut output = Vec::new();
@@ -121,36 +230,44 @@ pub fn compress(data: &[u8], level: Level) -> Result<Vec<u8>, Error> {
     Ok(output)
 }
 
-/// Compress into caller-provided storage with a temporary context.
+/// Compresses into caller-provided storage using a temporary context.
 ///
 /// See [`Compressor::compress`] for buffer requirements. Output is unchanged
 /// if context creation fails.
 #[inline]
 pub fn compress_into<'a, B: Buffer + ?Sized>(data: &[u8], output: &'a mut B, level: Level) -> Result<&'a [u8], Error> {
-    Compressor::new()?.compress(data, output, level)
+    Compressor::new().compress(data, output, level)
 }
 
-/// Decode one PalmDOC record into a newly allocated Vec.
+/// Decompresses one PalmDOC record into a new vector.
 pub fn decompress(data: &[u8]) -> Result<Vec<u8>, Error> {
     let mut output = Vec::new();
     decompress_into(data, &mut output)?;
     Ok(output)
 }
 
-/// Decode one record into `output`, returning its initialized prefix.
+/// Decompresses one record into `output` and returns its initialized prefix.
 ///
-/// Fixed buffers currently require `5 * data.len()` bytes, even for smaller
-/// results. Vec reserves this bound automatically. See [`Buffer`] for errors.
+/// The output bound is `5 * data.len()`. Smaller buffers use checked
+/// decompression, which may need up to nine bytes past the decoded size.
+/// An exact-size buffer can return [`Error::OutputTooSmall`]. See [`Buffer`]
+/// for output state on error.
 pub fn decompress_into<'a, B: Buffer + ?Sized>(data: &[u8], output: &'a mut B) -> Result<&'a [u8], Error> {
-    // SAFETY: bound queries access no memory. Preparation preserves initialized
-    // bytes. C writes within capacity, never reads uninitialized output, retains
-    // no pointers, and initializes the full successful prefix.
+    let bound = decompression_bound(data.len());
+    // SAFETY: The prepared storage is disjoint from the input. The checked
+    // entry receives the actual capacity, and the unchecked entry is used
+    // only when the output bound fits. Success implies an initialized prefix
+    // of the reported length.
     unsafe {
-        let bound = ffi::palmdoc_decompress_bound(data.len());
-        let storage = output.prepare(result_size(bound).unwrap_or(0))?;
-        result_size(bound)?;
+        let storage = output.prepare(bound.unwrap_or(0))?;
+        let bound = bound?;
         let capacity = storage.len();
-        let result = ffi::palmdoc_decompress(data.as_ptr().cast(), data.len(), storage.as_mut_ptr().cast(), capacity);
+        let destination = storage.as_mut_ptr().cast();
+        let result = if capacity >= bound {
+            ffi::pdlz77_decompress_unsafe(data.as_ptr(), data.len(), destination)
+        } else {
+            ffi::pdlz77_decompress(data.as_ptr(), data.len(), destination, capacity)
+        };
         finish_output(output, result, capacity)
     }
 }
@@ -160,35 +277,93 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scalar_result_mapping() {
+    fn checks_result_code_boundary() {
         assert_eq!(result_size(0), Ok(0));
-        assert_eq!(result_size(4096), Ok(4096));
-        assert_eq!(result_size(u64::MAX), Err(Error::OutputTooSmall));
-        assert_eq!(result_size(ffi::ERROR_INVALID_INPUT), Err(Error::InvalidInput));
-        assert_eq!(result_size(ffi::ERROR_MIN), Err(Error::NativeFailure));
-        assert_eq!(result_size(ffi::ERROR_INPUT_TOO_LARGE), Err(Error::InputTooLarge));
+        let max_count = (ffi::PDLZ77_ERROR_MIN - 1).min(usize::MAX as u64);
+        assert_eq!(result_size(max_count), Ok(max_count as usize));
+        assert_eq!(result_size(ffi::PDLZ77_ERROR_MIN), Err(Error::UnexpectedFailure));
     }
 
     #[test]
-    fn rejects_unrepresentable_output_bounds() {
-        for size in [usize::MAX, isize::MAX as usize / 2 + 1] {
-            // SAFETY: bound queries accept lengths without accessing buffers.
-            for bound in unsafe { [ffi::palmdoc_compress_bound(size), ffi::palmdoc_decompress_bound(size)] } {
-                assert_eq!(result_size(bound), Err(Error::InputTooLarge));
-            }
+    fn maps_known_error_codes() {
+        for (code, error) in [
+            (ffi::PDLZ77_ALLOCATION_FAILED, Error::AllocationFailed),
+            (ffi::PDLZ77_INPUT_TOO_LARGE, Error::InputTooLarge),
+            (ffi::PDLZ77_OUTPUT_TOO_SMALL, Error::OutputTooSmall),
+            (ffi::PDLZ77_TRUNCATED_LITERAL_RUN, Error::TruncatedLiteralRun),
+            (ffi::PDLZ77_TRUNCATED_REFERENCE, Error::TruncatedReference),
+            (ffi::PDLZ77_INVALID_DISTANCE, Error::InvalidDistance),
+        ] {
+            assert_eq!(result_size(code), Err(error), "code {code:#018x}");
         }
     }
 
     #[test]
-    fn rejects_native_counts_outside_the_provided_capacity() {
-        let mut output = Vec::with_capacity(16);
-        for count in [9, 1_u64 << 32] {
-            // SAFETY: invalid counts are rejected without publishing a prefix.
+    fn checks_compression_limits() {
+        let fast_limit = ((isize::MAX as u64 * 2 / 3).min(u64::from(u32::MAX))) as usize;
+        let best_limit = (u32::MAX / 4 - 8) as usize;
+        for (level, limit, divisor) in [
+            (Level::Fast, fast_limit, 2),
+            (Level::Balanced, fast_limit, 2),
+            (Level::Best, best_limit, 8),
+        ] {
+            assert_eq!(compression_bound(limit, level), Ok(limit + limit.div_ceil(divisor)));
+            assert_eq!(compression_bound(limit + 1, level), Err(Error::InputTooLarge));
+        }
+        for level in [Level::Fast, Level::Balanced, Level::Best] {
+            assert_eq!(compression_bound(usize::MAX, level), Err(Error::InputTooLarge));
+        }
+    }
+
+    #[test]
+    fn checks_decompression_limit() {
+        let max_decode = isize::MAX as usize / 5;
+        assert_eq!(decompression_bound(max_decode), Ok(max_decode * 5));
+        assert_eq!(decompression_bound(max_decode + 1), Err(Error::InputTooLarge));
+    }
+
+    #[test]
+    fn context_failure_keeps_output() {
+        extern "C" fn create_null() -> *mut ffi::pdlz77_fast_ctx {
+            std::ptr::null_mut()
+        }
+
+        let mut context = Context::new();
+        let mut output = b"old output".to_vec();
+        let input = b"input";
+        let bound = compression_bound(input.len(), Level::Fast).unwrap();
+        // SAFETY: The constructor simulates a failed allocation. The other
+        // functions and the output bound are for the matching Fast context.
+        let result = unsafe {
+            context.compress(
+                input,
+                &mut output,
+                bound,
+                create_null,
+                ffi::pdlz77_compress_fast,
+                ffi::pdlz77_compress_fast_unsafe,
+            )
+        };
+        assert_eq!(result, Err(Error::AllocationFailed));
+        assert_eq!(output, b"old output");
+        assert!(context.0.is_none());
+    }
+
+    #[test]
+    fn rejects_excess_output_counts() {
+        let mut output = [0xa5; 8];
+        let capacity = output.len();
+        for count in [capacity as u64 + 1, 1_u64 << 32] {
+            // SAFETY: Preparation succeeds, and the simulated counts are
+            // rejected before any prefix is exposed.
             assert_eq!(
-                unsafe { finish_output(&mut output, count, 8) },
-                Err(Error::NativeFailure)
+                unsafe {
+                    output[..].prepare(0).unwrap();
+                    finish_output(&mut output[..], count, capacity)
+                },
+                Err(Error::UnexpectedFailure)
             );
-            assert!(output.is_empty());
+            assert_eq!(output, [0xa5; 8]);
         }
     }
 }

@@ -18,19 +18,24 @@ fn measure(mut operation: impl FnMut(), smoke: bool) -> (u64, f64) {
     }
     let start = Instant::now();
     let mut iterations = 0;
+    const BATCH_SIZE: u64 = 32;
     loop {
-        operation();
-        iterations += 1;
-        if start.elapsed() >= Duration::from_millis(40) {
-            break;
+        for _ in 0..BATCH_SIZE {
+            operation();
+        }
+        iterations += BATCH_SIZE;
+        let elapsed = start.elapsed();
+        if elapsed >= Duration::from_millis(40) {
+            return (iterations, elapsed.as_secs_f64() / iterations as f64);
         }
     }
-    (iterations, start.elapsed().as_secs_f64() / iterations as f64)
 }
 
 fn main() {
-    let smoke = env::args().skip(1).any(|argument| argument == "--test");
-    let single_round = env::args().any(|arg| arg == "--single-round");
+    let arguments: Vec<_> = env::args().skip(1).collect();
+    let single_round = arguments.iter().any(|arg| arg == "--single-round");
+    let timed = single_round || arguments.iter().any(|arg| arg == "--bench");
+    let smoke = !timed || arguments.iter().any(|arg| arg == "--test");
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/datasets/blocks");
     let mut paths: Vec<_> = fs::read_dir(directory)
         .expect("benchmark corpus must be available in the repository")
@@ -55,7 +60,7 @@ fn main() {
         for (name, input, packed) in &samples {
             macro_rules! compression {
                 ($label:literal, $level:ident) => {{
-                    let mut compressor = Compressor::new().unwrap();
+                    let mut compressor = Compressor::new();
                     let mut output = vec![MaybeUninit::uninit(); 2 * input.len()];
                     let encoded = compressor
                         .compress(input, &mut output[..], Level::$level)

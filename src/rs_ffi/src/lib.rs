@@ -1,28 +1,62 @@
-//! PalmDOC compression and decompression for independent records.
+//! PalmDOC LZ77 compression and decompression for independent records.
 //!
-//! Use [`Compressor`] to reuse workspace and [`Buffer`] to supply output storage.
+//! Pass one record at a time. The caller handles container metadata and record
+//! boundaries. Choose a compression preset with [`Level`].
+//!
+//! # Allocate output
+//!
+//! [`compress`] and [`decompress`] return the result in a new vector.
 //!
 //! ```
-//! use palmdoc_lz77::{compress, decompress, decompress_into, Compressor, Level};
+//! use palmdoc_lz77::{compress, decompress, Level};
 //!
-//! let data = b"hello hello hello";
-//! let packed = compress(data, Level::Fast)?;
-//! assert_eq!(decompress(&packed)?, data);
+//! let record = b"hello hello hello";
+//! let packed = compress(record, Level::Fast)?;
+//! assert_eq!(decompress(&packed)?, record);
+//! # Ok::<(), palmdoc_lz77::Error>(())
+//! ```
 //!
-//! let mut compressor = Compressor::new()?;
+//! # Write into fixed buffers
+//!
+//! [`compress_into`] and [`decompress_into`] accept a [`Buffer`] and return its
+//! initialized prefix. Pass arrays as mutable slices of `u8` or
+//! `MaybeUninit<u8>`. See the function docs for output capacity requirements.
+//!
+//! ```
+//! use palmdoc_lz77::{compress_into, decompress_into, Level};
+//! use std::mem::MaybeUninit;
+//!
+//! const RECORD: &[u8] = b"hello hello hello";
+//! const PACKED_CAPACITY: usize = 2 * RECORD.len();
+//!
+//! let mut packed_storage = [MaybeUninit::uninit(); PACKED_CAPACITY];
+//! let mut decoded_storage = [0; 5 * PACKED_CAPACITY];
+//! let packed = compress_into(RECORD, &mut packed_storage[..], Level::Best)?;
+//! let decoded = decompress_into(packed, &mut decoded_storage[..])?;
+//! assert_eq!(decoded, RECORD);
+//! # Ok::<(), palmdoc_lz77::Error>(())
+//! ```
+//!
+//! # Reuse workspace and output buffers
+//!
+//! Use [`Compressor`] to reuse compression workspace across records. Passing
+//! the same vectors as output lets each call reuse their available capacity.
+//!
+//! ```
+//! use palmdoc_lz77::{decompress_into, Compressor, Level};
+//!
+//! let mut compressor = Compressor::new();
 //! let mut packed = Vec::new();
 //! let mut decoded = Vec::new();
 //! for record in [b"first".as_slice(), b"second"] {
-//!     compressor.compress(record, &mut packed, Level::Balanced)?;
-//!     decompress_into(&packed, &mut decoded)?;
-//!     assert_eq!(decoded, record);
+//!     let encoded = compressor.compress(record, &mut packed, Level::Balanced)?;
+//!     assert_eq!(decompress_into(encoded, &mut decoded)?, record);
 //! }
 //! # Ok::<(), palmdoc_lz77::Error>(())
 //! ```
 //!
-//! Input is record data without container metadata. Internal C++ workspace
-//! allocation failure terminates the process; Rust output and context creation
-//! report recoverable allocation failures.
+//! See [`Error`] for failure conditions and [`Buffer`] for the output state
+//! after an error.
 
 // Carry the C++ runtime link directives to downstream binaries.
 extern crate link_cplusplus;

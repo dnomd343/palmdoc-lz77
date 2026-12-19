@@ -44,23 +44,24 @@ func main() {
 			panic(err)
 		}
 	}
+	sentinel := bytes.Repeat([]byte{0x5a}, 32)
 	var checks int
 	for _, path := range os.Args[2:] {
 		input := read(path)
 		base := filepath.Join(os.Args[1], filepath.Base(path))
 		for i, compressor := range compressors {
-			output := append(alloc(palmdoc.CompressBound(levels[i], len(input))), bytes.Repeat([]byte{0x5a}, 32)...)
-			n, err := compressor.CompressInto(output[:len(output)-32], input)
-			require(err == nil && bytes.Equal(output[:n], read(base+suffix[i])), path+suffix[i]+": compression differs")
-			require(bytes.Equal(output[len(output)-32:], bytes.Repeat([]byte{0x5a}, 32)), "output sentinel overwritten")
-			checks++
+			output := append(alloc(palmdoc.CompressBound(levels[i], len(input))), sentinel...)
+			n, err := compressor.CompressInto(output[:len(output)-len(sentinel)], input)
+			reference := read(base + suffix[i])
+			require(err == nil && bytes.Equal(output[:n], reference), path+suffix[i]+": compression differs")
+			require(bytes.Equal(output[len(output)-len(sentinel):], sentinel), "output sentinel overwritten")
+
+			dst := append(alloc(palmdoc.DecompressBound(len(reference))), sentinel...)
+			n, err = palmdoc.DecompressInto(dst[:len(dst)-len(sentinel)], reference)
+			require(err == nil && bytes.Equal(dst[:n], input), path+suffix[i]+": decompression differs")
+			require(bytes.Equal(dst[len(dst)-len(sentinel):], sentinel), "output sentinel overwritten")
+			checks += 2
 		}
-		encoded := read(base + ".best")
-		dst := append(alloc(palmdoc.DecompressBound(len(encoded))), bytes.Repeat([]byte{0x5a}, 32)...)
-		n, err := palmdoc.DecompressInto(dst[:len(dst)-32], encoded)
-		require(err == nil && bytes.Equal(dst[:n], input), path+": decompression differs")
-		require(bytes.Equal(dst[len(dst)-32:], bytes.Repeat([]byte{0x5a}, 32)), "output sentinel overwritten")
-		checks++
 	}
 	for _, test := range []struct {
 		data []byte

@@ -8,7 +8,7 @@ if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != --check ]; }; then
     exit 2
 fi
 
-architectures="amd64 arm64 loong64 ppc64le riscv64 s390x"
+architectures="386 amd64 arm arm64 loong64 ppc64le riscv64 s390x"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/palmdoc-go.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -16,13 +16,13 @@ trap 'exit 1' HUP INT TERM
 zig=${ZIG:-zig}
 objdump=${LLVM_OBJDUMP:-llvm-objdump}
 clang=${CLANGXX:-clang++}
-python=${PYTHON:-python3}
 export ZIG_LOCAL_CACHE_DIR="$work/zig-cache"
 export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-$project/build/go-ffi/zig-cache}"
 
 export GOWORK=off
 export GOCACHE="${GOCACHE:-$project/build/go-ffi/go-cache}"
 go_root=$(go env GOROOT)
+min_go_root=$(GOTOOLCHAIN=go1.22.12 go env GOROOT)
 mkdir -p "$work/release" "$ZIG_GLOBAL_CACHE_DIR" "$GOCACHE" "$work/disasm"
 cp -R "$go_root/src/cmd/vendor/golang.org/x/arch" "$work/disasm/vendor-arch"
 printf 'module golang.org/x/arch\n\ngo 1.22\n' > "$work/disasm/vendor-arch/go.mod"
@@ -37,15 +37,15 @@ require golang.org/x/arch v0.0.0
 replace golang.org/x/arch => ./vendor-arch
 EOF
 (cd "$work/disasm" && CGO_ENABLED=0 GOOS="$(go env GOHOSTOS)" GOARCH="$(go env GOHOSTARCH)" go build -o "$work/go-disasm" .)
-cp "$project/include/palmdoc/palmdoc_lz77.h" "$work/"
-(cd "$work" && patch -s -F 0 palmdoc_lz77.h < "$root/gen/pdlz77_kernel.patch")
 object="$work/pdlz77_kernel.o"
 for arch in $architectures; do
     printf '%s\n' "Generating $arch"
-    "$python" -B "$root/gen/compile.py" --zig "$zig" --clang "$clang" \
+    cp "$project/include/palmdoc/palmdoc_lz77.h" "$work/"
+    (cd "$work" && patch -s -F 0 palmdoc_lz77.h < "$root/gen/pdlz77_kernel.patch")
+    python3 -B "$root/gen/compile.py" --zig "$zig" --clang "$clang" \
         "$arch" "$root/gen/pdlz77_kernel.cc" "$work" "$object"
-    "$python" -B "$root/gen/translate.py" --arch "$arch" --zig "$zig" --objdump "$objdump" \
-        --disassembler "$work/go-disasm" --go-root "$go_root" "$object" "$work/release"
+    python3 -B "$root/gen/translate.py" --arch "$arch" --zig "$zig" --objdump "$objdump" \
+        --disassembler "$work/go-disasm" --go-root "$go_root" --min-go-root "$min_go_root" "$object" "$work/release"
 done
 
 status=0

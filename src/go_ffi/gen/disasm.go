@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 
+	"golang.org/x/arch/arm/armasm"
 	"golang.org/x/arch/arm64/arm64asm"
 	"golang.org/x/arch/loong64/loong64asm"
 	"golang.org/x/arch/ppc64/ppc64asm"
@@ -31,11 +32,20 @@ func decode(arch string, data []byte) (size int, text string) {
 		}
 	}()
 	switch arch {
-	case "amd64":
-		inst, err := x86asm.Decode(data, 64)
+	case "386", "amd64":
+		mode := 64
+		if arch == "386" {
+			mode = 32
+		}
+		inst, err := x86asm.Decode(data, mode)
 		if err == nil {
 			size = inst.Len
 			text = x86asm.GoSyntax(inst, 0, noSymbol)
+		}
+	case "arm":
+		size = 4
+		if inst, err := armasm.Decode(data, armasm.ModeARM); err == nil {
+			text = armasm.GoSyntax(inst, 0, noSymbol, bytes.NewReader(data))
 		}
 	case "arm64":
 		size = 4

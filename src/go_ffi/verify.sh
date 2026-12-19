@@ -13,7 +13,7 @@ host_arch=$(go env GOHOSTARCH)
 host="$(go env GOHOSTOS)/$host_arch"
 if [ "${1:-}" = --matrix ]; then
     # Mobile app targets need an external linker, outside this CGO-free matrix.
-    set -- $(go tool dist list | awk -F/ '$1 !~ /^(android|ios)$/ && $2 ~ /^(amd64|arm64|loong64|ppc64le|riscv64|s390x)$/')
+    set -- $(go tool dist list | awk -F/ '$1 !~ /^(android|ios)$/ && $2 ~ /^(386|amd64|arm|arm64|loong64|ppc64le|riscv64|s390x)$/')
 elif [ "$#" = 0 ]; then
     set -- "$host"
 fi
@@ -24,7 +24,7 @@ corpus=${PALMDOC_CORPUS:-$project/benchmarks/datasets/blocks}
 for block in "$corpus"/*.raw; do
     if [ -f "$block" ]; then cp "$block" "$work/inputs/"; fi
 done
-"${PYTHON:-python3}" "$root/verify/smoke.py" "$work/inputs"
+python3 -B "$root/verify/smoke.py" "$work/inputs"
 "${CXX:-c++}" -std=c++20 -O3 -I"$project/include" "$root/verify/fixtures.cc" -o "$work/fixtures-gen"
 "$work/fixtures-gen" "$work/fixtures" "$work"/inputs/*.raw
 module=$(awk '$1 == "module" { print $2 }' "$root/release/go.mod")
@@ -37,21 +37,29 @@ run_linux() {
     shift
     executable=$1
     shift
-    if [ "${target#*/}" != loong64 ]; then
-        docker run --rm --platform "$target" -v "$work:/work:ro" \
-            --entrypoint "$executable" "${LINUX_IMAGE:-alpine:3.24}" "$@"
-    else
-        # Alpine publishes no loong64 image. Use Docker's binfmt image as a
-        # host for user-mode QEMU and give it the guest's argv[0] explicitly.
-        docker run --rm --env QEMU_PRESERVE_ARGV0=1 --platform "linux/$host_arch" \
-            -v "$work:/work:ro" --entrypoint /usr/bin/qemu-loongarch64 \
-            "${QEMU_IMAGE:-tonistiigi/binfmt:latest}" "$executable" "$executable" "$@"
-    fi
+    case ${target#*/} in
+        386) set -- -cpu pentium3 "$executable" "$executable" "$@"; emulator=i386 ;;
+        arm) set -- -cpu cortex-a7 "$executable" "$executable" "$@"; emulator=arm ;;
+        loong64) set -- "$executable" "$executable" "$@"; emulator=loongarch64 ;;
+        *)
+            docker run --rm --platform "$target" -v "$work:/work:ro" \
+                --entrypoint "$executable" "${LINUX_IMAGE:-alpine:3.24}" "$@"
+            return
+            ;;
+    esac
+    # Run QEMU explicitly for these guests and pass the guest's argv[0].
+    docker run --rm --env QEMU_PRESERVE_ARGV0=1 --platform "linux/$host_arch" \
+        -v "$work:/work:ro" --entrypoint "/usr/bin/qemu-$emulator" \
+        "${QEMU_IMAGE:-tonistiigi/binfmt:latest}" "$@"
 }
 
 for target do
     os=${target%/*}
     arch=${target#*/}
+    case $arch in
+        arm) export GOARM=7 ;;
+        386) export GO386=softfloat ;;
+    esac
     printf '%s\n' "Verifying $target"
     (cd "$work/module" && GOOS="$os" GOARCH="$arch" go build -o "$work/verify" .)
     (cd "$root/release" && GOOS="$os" GOARCH="$arch" go test -c -o "$work/codec.test" .)

@@ -8,13 +8,16 @@ from itertools import groupby
 
 POSITION = re.compile(r'^\s+0x([0-9a-f]+)\s+\d+\s+\(.*:(\d+)\)\s')
 HEX_LINE = re.compile(r'^\s+0x[0-9a-f]+ ((?:[0-9a-f]{2}(?: |$)){1,16})')
-ASM_ERROR = re.compile(r'^.*\.s:(\d+)(?:[: )])', re.M)
+ASM_ERROR = re.compile(r'^.*\.s:(\d+)(?:[: )])', re.MULTILINE)
 DIRECTIVE = re.compile(r'\s*(BYTE|WORD|LONG|DWORD|QUAD) \$0x([0-9a-f]+)')
 
 DIRECTIVE_ALIASES = {'BYTE': 'Y', 'WORD': 'W', 'LONG': 'F', 'DWORD': 'D', 'QUAD': 'Q'}
 # Widest first, so adjacent instructions can share a directive.
+X86_WIDTHS = {'QUAD': 8, 'LONG': 4, 'WORD': 2, 'BYTE': 1}
 DIRECTIVE_WIDTHS = {
-    'amd64': {'QUAD': 8, 'LONG': 4, 'WORD': 2, 'BYTE': 1},
+    '386': X86_WIDTHS,
+    'amd64': X86_WIDTHS,
+    'arm': {'WORD': 4},
     'arm64': {'DWORD': 8, 'WORD': 4},
     'loong64': {'WORD': 4},
     'ppc64le': {'DWORD': 8, 'WORD': 4},
@@ -23,12 +26,27 @@ DIRECTIVE_WIDTHS = {
 }
 
 
+def byte_order(arch):
+    return 'big' if arch == 's390x' else 'little'
+
+
+def pack_bytes(data, widths, endian):
+    offset = 0
+    for directive, size in widths.items():
+        while offset + size <= len(data):
+            word = int.from_bytes(data[offset : offset + size], endian)
+            yield f'{directive} ${word:#x}'
+            offset += size
+    if offset != len(data):
+        raise ValueError(f'{len(data) - offset} machine-code bytes cannot be packed')
+
+
 def assemble(text, arch, work, go_root):
     source = work / 'mnemonic-probe.s'
     source.write_text(text)
     return subprocess.run(
         [
-            'go',
+            str(go_root / 'bin/go'),
             'tool',
             'asm',
             '-I',
@@ -38,7 +56,8 @@ def assemble(text, arch, work, go_root):
             str(work / 'mnemonic-probe.o'),
             str(source),
         ],
-        env={**os.environ, 'GOOS': 'linux', 'GOARCH': arch},
+        check=False,
+        env={**os.environ, 'GOROOT': str(go_root), 'GOTOOLCHAIN': 'local', 'GOOS': 'linux', 'GOARCH': arch},
         text=True,
         capture_output=True,
     )
@@ -102,40 +121,35 @@ def encodings(instructions, arch, work, go_root):
 def machine_runs(function, arch):
     """Yield assembly lines and runs of adjacent machine-code directives."""
     widths = DIRECTIVE_WIDTHS[arch]
-    endian = 'big' if arch == 's390x' else 'little'
+    endian = byte_order(arch)
     lines = (line for entry in function for line in entry.splitlines())
     for is_machine_code, run in groupby(lines, key=lambda line: DIRECTIVE.fullmatch(line) is not None):
         if not is_machine_code:
             yield from run
             continue
-        original = list(run)
         data = bytearray()
-        for line in original:
+        for line in run:
             directive, encoded = DIRECTIVE.fullmatch(line).groups()
             data.extend(int(encoded, 16).to_bytes(widths[directive], endian))
-        yield data, original
+        yield data
 
 
 def compact(function, arch):
     """Pack adjacent instructions into the widest Go directives."""
-    endian = 'big' if arch == 's390x' else 'little'
+    widths = {DIRECTIVE_ALIASES[name]: size for name, size in DIRECTIVE_WIDTHS[arch].items()}
     for part in machine_runs(function, arch):
         if isinstance(part, str):
             yield part
-            continue
-        data, _ = part
-        offset = 0
-        for directive, size in DIRECTIVE_WIDTHS[arch].items():
-            while len(data) - offset >= size:
-                word = int.from_bytes(data[offset : offset + size], endian)
-                yield f'{DIRECTIVE_ALIASES[directive]} ${word:#x}'
-                offset += size
+        else:
+            for directive in pack_bytes(part, widths, byte_order(arch)):
+                yield '\t' + directive
 
 
-def translate(functions, arch, work, go_root, disassembler):
-    endian = 'big' if arch == 's390x' else 'little'
+def translate(functions, arch, work, go_root, min_go_root, disassembler):
+    fallback = {'BYTE': 1} if 'BYTE' in DIRECTIVE_WIDTHS[arch] else {'WORD': 4}
+    endian = byte_order(arch)
     chunks = [list(machine_runs(function, arch)) for function in functions]
-    buffers = [part[0].hex() for parts in chunks for part in parts if not isinstance(part, str)]
+    buffers = [part.hex() for parts in chunks for part in parts if not isinstance(part, str)]
     decoded = json.loads(
         subprocess.check_output(
             [str(disassembler), arch],
@@ -145,6 +159,8 @@ def translate(functions, arch, work, go_root, disassembler):
     )
     instructions = (item['text'] for run in decoded for item in run)
     exact = encodings(instructions, arch, work, go_root)
+    compatible = encodings(exact, arch, work, min_go_root)
+    exact = {text: code for text, code in exact.items() if compatible.get(text) == code}
     decoded_runs = iter(decoded)
     rendered = []
     count = total = 0
@@ -154,21 +170,15 @@ def translate(functions, arch, work, go_root, disassembler):
             if isinstance(part, str):
                 lines.append(part)
                 continue
-            _, original = part
             run = next(decoded_runs)
             total += len(run)
-            if not any(exact.get(item['text']) == item['bytes'] for item in run):
-                lines.extend(original)
-                continue
             for item in run:
                 data = bytes.fromhex(item['bytes'])
                 if exact.get(item['text']) == item['bytes']:
                     lines.append('\t' + item['text'])
                     count += 1
-                elif arch in ('amd64', 's390x'):
-                    lines.extend(f'BYTE ${byte:#x}' for byte in data)
                 else:
-                    lines.extend(f'WORD ${int.from_bytes(data[i : i + 4], endian):#x}' for i in range(0, len(data), 4))
+                    lines.extend(pack_bytes(data, fallback, endian))
         rendered.append(lines)
     print(f'{arch}: {count}/{total} decoded machine instructions rendered as exact Go mnemonics', flush=True)
     return rendered

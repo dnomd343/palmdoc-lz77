@@ -1,4 +1,4 @@
-//go:build amd64 || arm64 || loong64 || ppc64le || riscv64 || s390x
+//go:build 386 || arm.7 || amd64 || arm64 || loong64 || ppc64le || riscv64 || s390x
 
 package palmdoc_test
 
@@ -28,8 +28,10 @@ func TestCompression(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			packed := make([]byte, bound)
-			n, err := compressor.CompressInto(packed, input)
+			src := make([]byte, len(input)+1)[1:]
+			copy(src, input)
+			packed := make([]byte, bound+1)[1:]
+			n, err := compressor.CompressInto(packed, src)
 			if err != nil {
 				t.Fatalf("level %d input %d: %v", level, i, err)
 			}
@@ -40,12 +42,37 @@ func TestCompression(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			output := make([]byte, bound)
+			output := make([]byte, bound+1)[1:]
 			size, err := palmdoc.DecompressInto(output, packed[:n])
 			if err != nil || !bytes.Equal(output[:size], input) {
 				t.Fatalf("level %d input %d: round trip got %d bytes, %v", level, i, size, err)
 			}
 		}
+	}
+}
+
+func TestFastMatchChainAtRecordEnd(t *testing.T) {
+	compressor, err := palmdoc.NewCompressor(palmdoc.Fast)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		suffix string
+		token  byte
+	}{
+		{"ABCDEFG", 0x94},
+		{"ABCDEFGH", 0x95},
+	} {
+		t.Run(tc.suffix, func(t *testing.T) {
+			// The newer ABC match ends at '~'. The older match reaches EOF.
+			src := []byte("ABCDEFGHJKLM|ABC~!" + tc.suffix)
+			want := append([]byte("ABCDEFGHJKLM|\x80\x68~!\x80"), tc.token)
+			var dst [64]byte
+			n, err := compressor.CompressInto(dst[:], src)
+			if err != nil || n != len(want) || !bytes.Equal(dst[:n], want) {
+				t.Fatalf("CompressInto returned %d, %v, want %x", n, err, want)
+			}
+		})
 	}
 }
 
@@ -77,5 +104,35 @@ func TestInvalidInputs(t *testing.T) {
 	}
 	if _, err := palmdoc.NewCompressor(255); !errors.Is(err, palmdoc.ErrInvalidLevel) {
 		t.Errorf("invalid compression level: %v", err)
+	}
+}
+
+func TestBoundsAtMaximumInput(t *testing.T) {
+	maxInt := int(^uint(0) >> 1)
+	fastMax := min(uint64(maxInt)/3*2+uint64(maxInt)%3/2, 1<<32-1)
+	for _, tc := range []struct {
+		level palmdoc.Level
+		max   int
+		extra int
+	}{
+		{palmdoc.Fast, int(fastMax), int((fastMax + 1) / 2)},
+		{palmdoc.Balanced, int(fastMax), int((fastMax + 1) / 2)},
+		{palmdoc.Best, (1<<32-1)/4 - 8, ((1<<32-1)/4 - 8 + 7) / 8},
+	} {
+		bound, err := palmdoc.CompressBound(tc.level, tc.max)
+		if err != nil || bound != tc.max+tc.extra {
+			t.Errorf("level %d maximum input: got %d, %v", tc.level, bound, err)
+		}
+		if _, err := palmdoc.CompressBound(tc.level, tc.max+1); !errors.Is(err, palmdoc.ErrInputTooLarge) {
+			t.Errorf("level %d above maximum: got %v", tc.level, err)
+		}
+	}
+	maxCompressed := maxInt / 5
+	bound, err := palmdoc.DecompressBound(maxCompressed)
+	if err != nil || bound != maxCompressed*5 {
+		t.Errorf("maximum compressed input: got %d, %v", bound, err)
+	}
+	if _, err := palmdoc.DecompressBound(maxCompressed + 1); !errors.Is(err, palmdoc.ErrInputTooLarge) {
+		t.Errorf("above maximum compressed input: got %v", err)
 	}
 }

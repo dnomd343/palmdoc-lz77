@@ -1,10 +1,11 @@
-//go:build amd64 || arm64 || loong64 || ppc64le || riscv64 || s390x
+//go:build 386 || arm.7 || amd64 || arm64 || loong64 || ppc64le || riscv64 || s390x
 
 // Package palmdoc implements the PalmDOC codec using generated Go assembly.
 package palmdoc
 
 import (
 	"errors"
+	"math"
 	"unsafe"
 )
 
@@ -28,41 +29,31 @@ var (
 	errUnexpectedResult = errors.New("palmdoc: unexpected kernel result")
 )
 
-const maxInt = int(^uint(0) >> 1)
-
 // CompressBound returns the required output buffer size for n input bytes.
 func CompressBound(level Level, n int) (int, error) {
 	if n < 0 {
 		return 0, ErrInputTooLarge
 	}
-	var divisor int
 	switch level {
 	case Fast, Balanced:
-		divisor = 2
-		if uint64(n) > 1<<32-1 {
+		const limit = min(math.MaxInt/3*2+math.MaxInt%3/2, math.MaxUint32)
+		if n > limit {
 			return 0, ErrInputTooLarge
 		}
+		return n + (n+1)/2, nil
 	case Best:
-		divisor = 8
-		if n > (1<<32-1)/4-8 {
+		if n > math.MaxUint32/4-8 {
 			return 0, ErrInputTooLarge
 		}
+		return n + (n+7)/8, nil
 	default:
 		return 0, ErrInvalidLevel
 	}
-	extra := n / divisor
-	if n%divisor != 0 {
-		extra++
-	}
-	if n > maxInt-extra {
-		return 0, ErrInputTooLarge
-	}
-	return n + extra, nil
 }
 
 // DecompressBound returns the required output buffer size for n compressed bytes.
 func DecompressBound(n int) (int, error) {
-	if n < 0 || n > maxInt/5 {
+	if n < 0 || n > math.MaxInt/5 {
 		return 0, ErrInputTooLarge
 	}
 	return n * 5, nil
@@ -101,22 +92,25 @@ func (c *Compressor) CompressInto(dst, src []byte) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if err := validate(dst, src, bound); err != nil || len(src) == 0 {
+	if len(src) == 0 {
+		return 0, nil
+	}
+	if err := validate(dst, src, bound); err != nil {
 		return 0, err
 	}
 	work := unsafe.Pointer(unsafe.SliceData(c.workspace))
 	in := unsafe.Pointer(unsafe.SliceData(src))
 	out := unsafe.Pointer(unsafe.SliceData(dst))
-	n := int64(len(src))
-	var result int64
+	n := len(src)
+	var result int
 	switch c.level {
 	case Fast:
 		result = pdlz77_compress_fast_unsafe(work, in, n, out)
 	case Balanced:
 		result = pdlz77_compress_balanced_unsafe(work, in, n, out)
 	case Best:
-		if cap(c.scratch) < len(src) {
-			c.scratch = make([]uint16, len(src))
+		if cap(c.scratch) < n {
+			c.scratch = make([]uint16, n)
 		}
 		result = pdlz77_compress_best_unsafe(work, in, n, out, unsafe.Pointer(unsafe.SliceData(c.scratch)))
 	}
@@ -125,14 +119,17 @@ func (c *Compressor) CompressInto(dst, src []byte) (int, error) {
 
 // DecompressInto decodes src into a disjoint dst of at least DecompressBound bytes.
 func DecompressInto(dst, src []byte) (int, error) {
+	if len(src) == 0 {
+		return 0, nil
+	}
 	bound, err := DecompressBound(len(src))
 	if err != nil {
 		return 0, err
 	}
-	if err := validate(dst, src, bound); err != nil || len(src) == 0 {
+	if err := validate(dst, src, bound); err != nil {
 		return 0, err
 	}
-	result := pdlz77_decompress_unsafe(unsafe.Pointer(unsafe.SliceData(src)), int64(len(src)), unsafe.Pointer(unsafe.SliceData(dst)))
+	result := pdlz77_decompress_unsafe(unsafe.Pointer(unsafe.SliceData(src)), len(src), unsafe.Pointer(unsafe.SliceData(dst)))
 	switch result {
 	case -17:
 		return 0, ErrTruncatedLiteral
@@ -148,9 +145,6 @@ func validate(dst, src []byte, bound int) error {
 	if len(dst) < bound {
 		return ErrOutputTooSmall
 	}
-	if len(src) == 0 || bound == 0 {
-		return nil
-	}
 	in := uintptr(unsafe.Pointer(unsafe.SliceData(src)))
 	out := uintptr(unsafe.Pointer(unsafe.SliceData(dst)))
 	if (in <= out && out-in < uintptr(len(src))) || (out < in && in-out < uintptr(bound)) {
@@ -159,21 +153,21 @@ func validate(dst, src []byte, bound int) error {
 	return nil
 }
 
-func outputSize(result int64, bound int) (int, error) {
-	if result < 0 || result > int64(bound) {
+func outputSize(result int, bound int) (int, error) {
+	if result < 0 || result > bound {
 		return 0, errUnexpectedResult
 	}
-	return int(result), nil
+	return result, nil
 }
 
 //go:noescape
-func pdlz77_compress_fast_unsafe(workspace, src unsafe.Pointer, size int64, dst unsafe.Pointer) (result int64)
+func pdlz77_compress_fast_unsafe(workspace, src unsafe.Pointer, size int, dst unsafe.Pointer) (result int)
 
 //go:noescape
-func pdlz77_compress_balanced_unsafe(workspace, src unsafe.Pointer, size int64, dst unsafe.Pointer) (result int64)
+func pdlz77_compress_balanced_unsafe(workspace, src unsafe.Pointer, size int, dst unsafe.Pointer) (result int)
 
 //go:noescape
-func pdlz77_compress_best_unsafe(workspace, src unsafe.Pointer, size int64, dst, scratch unsafe.Pointer) (result int64)
+func pdlz77_compress_best_unsafe(workspace, src unsafe.Pointer, size int, dst, scratch unsafe.Pointer) (result int)
 
 //go:noescape
-func pdlz77_decompress_unsafe(src unsafe.Pointer, size int64, dst unsafe.Pointer) (result int64)
+func pdlz77_decompress_unsafe(src unsafe.Pointer, size int, dst unsafe.Pointer) (result int)
